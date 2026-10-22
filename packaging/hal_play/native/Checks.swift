@@ -81,7 +81,18 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
         let status = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         try require(status.isEmpty || status.hasPrefix("Z"), "native cleanup left process \(pid)")
     }
-    let result: [String: Any] = ["settings_migration": true, "settings_persistence": true, "live_update": true, "rematch": true, "forced_cleanup": true, "pids": pids]
+    let unrelated = Process()
+    unrelated.executableURL = URL(fileURLWithPath: "/bin/sleep"); unrelated.arguments = ["60"]
+    try unrelated.run()
+    defer { if unrelated.isRunning { unrelated.terminate() }; unrelated.waitUntilExit() }
+    let staleFile = outputs().last!.appendingPathComponent("dolphin.pid")
+    let savedPID = try String(contentsOf: staleFile)
+    try String(unrelated.processIdentifier).write(to: staleFile, atomically: true, encoding: .utf8)
+    controller.forceStop()
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    try require(unrelated.isRunning, "idle cleanup used a stale process ID")
+    try savedPID.write(to: staleFile, atomically: true, encoding: .utf8)
+    let result: [String: Any] = ["settings_migration": true, "settings_persistence": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
     try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report)
 }
 

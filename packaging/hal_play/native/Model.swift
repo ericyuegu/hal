@@ -176,8 +176,10 @@ final class MatchController: ObservableObject {
         return pid
     }
     func forceStop() {
+        guard let worker = process else { return }
         if let pid = dolphinPID() { kill(-pid, SIGKILL) }
-        if let worker = process { kill(-worker.processIdentifier, SIGKILL); if worker.isRunning { kill(worker.processIdentifier, SIGKILL) } }
+        kill(-worker.processIdentifier, SIGKILL)
+        if worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
     }
     func poll() {
         guard let worker = process else { return }
@@ -191,7 +193,7 @@ final class MatchController: ObservableObject {
             return
         }
         let code = worker.terminationStatus
-        forceStop(); process = nil; running = false; stopping = false
+        forceStop(); process = nil; output = nil; running = false; stopping = false
         try? log?.close(); log = nil; timer?.invalidate(); timer = nil
         failed = code != 0 && stoppedAt == nil
         status = failed ? "The match stopped. Open logs for details." : "Ready for another match"
