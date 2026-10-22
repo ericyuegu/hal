@@ -1,6 +1,7 @@
 """Run the bundled actor in a cancellable local Dolphin match."""
 
 import json
+import sys
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -85,6 +86,9 @@ def run_match(
     output.mkdir(parents=True, exist_ok=True)
     replay_dir = output / "replays"
     replay_dir.mkdir(exist_ok=True)
+    # Slippi 3.6.4 resets its limiter after falling 8 ms behind. Allow recovery
+    # from local controller and graphics stalls before discarding elapsed time.
+    timing_variance = 100 if sys.platform == "darwin" else None
     session = Session(
         iso,
         dolphin_path=executable,
@@ -101,6 +105,7 @@ def run_match(
         fullscreen=False,
         internal_resolution_scale=2,
         gfx_backend=graphics_backend,
+        timing_variance_ms=timing_variance,
     )
     frames, policy_seconds, step_seconds = 0, 0.0, 0.0
     frame_seconds: list[float] = []
@@ -179,6 +184,7 @@ def run_match(
                 "player_id": 0,
                 "decoder_precision": checkpoint.model.decoder_precision,
                 "source_revision": revision,
+                "timing_variance_ms": timing_variance,
                 "format": "hal.play.match.v1",
             },
             indent=2,

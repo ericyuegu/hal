@@ -7,6 +7,7 @@ menu hang surfaces as a clean ``TimeoutError`` instead of spinning forever
 (``start_match`` callers already log-and-continue on that).
 """
 
+import configparser
 import multiprocessing
 import signal
 import time
@@ -126,6 +127,36 @@ def test_session_configures_graphics_backend_native_resolution(
 def test_session_rejects_unsupported_graphics_backend() -> None:
     with pytest.raises(ValueError, match="unsupported Dolphin graphics backend"):
         Session(iso_path="unused.iso", dolphin_path="unused", gfx_backend="Null")  # type: ignore[arg-type]
+
+
+def test_timing_tolerance_survives_libmelee_config_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Console:
+        def __init__(self, **values: object) -> None:
+            pass
+
+        def _get_dolphin_config_path(self) -> str:
+            return str(tmp_path)
+
+    monkeypatch.setattr(session_module.melee, "Console", Console)
+    monkeypatch.setattr(session_module.atexit, "register", lambda _callback: None)
+    session = Session(iso_path="unused.iso", dolphin_path="unused", timing_variance_ms=100)
+    session._boot()
+    path = tmp_path / "Dolphin.ini"
+    rewritten = configparser.ConfigParser()
+    rewritten.read(path)
+    with path.open("w") as output:
+        rewritten.write(output)
+    session_module.fix_dolphin_ini_case(session._console)
+    effective = session_module._CaseSensitiveConfigParser(interpolation=None)
+    effective.read(path)
+    assert effective.get("Core", "TimingVariance") == "100"
+    assert not effective.has_option("Core", "timingvariance")
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_session_rejects_invalid_timing_tolerance(value: int) -> None:
+    with pytest.raises(ValueError, match="timing_variance_ms"):
+        Session(iso_path="unused.iso", dolphin_path="unused", timing_variance_ms=value)
 
 
 def test_stream_output_preserves_unrelated_dolphin_settings(tmp_path: Path) -> None:

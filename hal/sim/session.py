@@ -198,6 +198,7 @@ _DOLPHIN_INI_KEYS: dict[str, str] = {
         "SlippiReplayMonthlyFolders",
         "SlippiSaveReplays",
         "SlippiSpectatorLocalPort",
+        "TimingVariance",
     )
 }
 
@@ -571,6 +572,7 @@ class Session:
         on_dolphin_started: Callable[[int], None] | None = None,
         stream_output: bool = False,
         fullscreen: bool = True,
+        timing_variance_ms: int | None = None,
     ) -> None:
         self.iso_path = str(iso_path)
         self.dolphin_path = str(dolphin_path)
@@ -649,6 +651,9 @@ class Session:
         if type(fullscreen) is not bool:
             raise TypeError("Dolphin fullscreen flag must be a boolean")
         self.fullscreen = fullscreen
+        if timing_variance_ms is not None and (type(timing_variance_ms) is not int or timing_variance_ms < 1):
+            raise ValueError("timing_variance_ms must be a positive integer")
+        self.timing_variance_ms = timing_variance_ms
         self._console: melee.Console | None = None
         self._controllers: dict[int, melee.Controller] = {}
         self._pending_flush_ports: set[int] = set()
@@ -699,6 +704,15 @@ class Session:
         # only honors the CamelCase ``SlippiReplayDir``, so without this fixup
         # ``replay_dir`` is silently ignored and .slps land in ~/Slippi.
         fix_dolphin_ini_case(self._console)
+        if self.timing_variance_ms is not None:
+            ini_path = Path(self._console._get_dolphin_config_path()) / "Dolphin.ini"
+            config = _CaseSensitiveConfigParser(interpolation=None)
+            config.read(ini_path)
+            if not config.has_section("Core"):
+                config.add_section("Core")
+            config.set("Core", "TimingVariance", str(self.timing_variance_ms))
+            with ini_path.open("w") as output:
+                config.write(output)
         if self.internal_resolution_scale is not None:
             set_dolphin_internal_resolution(self._console, self.internal_resolution_scale)
         if self.stream_output:
