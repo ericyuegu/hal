@@ -28,6 +28,7 @@ from hal.models.action_sequence import ReturnConditioner
 from hal.models.attention import KVMemory
 from hal.models.self_play import SelfPlayTransformer
 from hal.play.conditioning import Conditioning
+from hal.play.identity import validate_player_ids
 from hal.representation.observations import project_observation_columns
 from hal.sim.native import OBSERVATION_FIELDS
 from hal.sim.rollout import ObservationRow
@@ -132,7 +133,13 @@ class CacheAppend(nn.Module):
 
 class LocalPolicy:
     def __init__(
-        self, checkpoint: EvaluationCheckpoint, ports: tuple[int, ...], *, seed: int, backend: Backend
+        self,
+        checkpoint: EvaluationCheckpoint,
+        ports: tuple[int, ...],
+        *,
+        seed: int,
+        backend: Backend,
+        player_ids: tuple[int, ...] | None = None,
     ) -> None:
         if torch.__version__.split("+", 1)[0] != "2.11.0":
             raise RuntimeError("local graph execution requires tested PyTorch 2.11.0")
@@ -156,7 +163,9 @@ class LocalPolicy:
         self.cache = KVCache(self.device_model, 4, self.device, batch_size=2 * self.batch, dtype=torch.float32)
         self.builder = PackedColumnContextBuilder(checkpoint.statistics, OBSERVATION_FIELDS, torch.device("cpu"))
         self.sides = torch.tensor([port - 1 for port in ports])
-        self.identities = torch.zeros(self.batch, dtype=torch.long)
+        self.identities = torch.tensor(
+            validate_player_ids(player_ids, ports, self.model.cfg.player_vocab_size), dtype=torch.long
+        )
         self.lengths = torch.ones(self.batch, dtype=torch.long)
         self.delay = torch.full((self.batch,), 8, dtype=torch.long)
         self.replan = torch.full((self.batch,), 4, dtype=torch.long)

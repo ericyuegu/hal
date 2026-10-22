@@ -23,6 +23,7 @@ from hal.inference.observation_history import ObservationLayout
 from hal.models.action_sequence import ActionSequenceTransformer
 from hal.models.action_sequence import ReturnConditioner
 from hal.play.conditioning import Conditioning
+from hal.play.identity import validate_player_ids
 from hal.play.inference import Backend
 from hal.play.o59_checkpoint import O59Checkpoint
 from hal.representation.features import BASE_ITEMS_PROJECTION
@@ -117,6 +118,7 @@ class O59Policy:
         backend: Backend,
         delay: int,
         replan: int,
+        player_ids: tuple[int, ...] | None = None,
     ) -> None:
         if torch.__version__.split("+", 1)[0] != "2.11.0":
             raise RuntimeError("059 tracing requires tested PyTorch 2.11.0")
@@ -129,6 +131,7 @@ class O59Policy:
         if type(seed) is not int or seed < 0:
             raise ValueError("sampling seed must be nonnegative")
         self.ports, self.seed, self.delay, self.replan = ports, seed, delay, replan
+        self.player_ids = validate_player_ids(player_ids, ports, checkpoint.model.cfg.player_vocab_size)
         self.checkpoint = checkpoint
         self.device = torch.device(backend)
         self.model = checkpoint.model.to(self.device).eval()
@@ -244,7 +247,7 @@ class O59Policy:
             s.push(action)
         if self.frame % self.replan == self.replan - 1:
             self._accept(wait=True)
-            self.batch.gather(self.stages, (0,) * len(self.ports))
+            self.batch.gather(self.stages, self.player_ids)
             prefix = self.queue[:, (self.frame + np.arange(self.delay)) % 16].copy()
             uniforms = np.concatenate(
                 [evaluation_uniforms(self.seed, p - 1, self.frame, self.delay + self.replan) for p in self.ports],

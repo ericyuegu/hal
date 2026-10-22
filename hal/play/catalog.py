@@ -7,6 +7,7 @@ from pathlib import Path
 
 from hal.eval.self_play_checkpoint import read_training_manifest
 from hal.play.checkpoint import verified_checkpoint
+from hal.play.identity import identity_choices
 from hal.play.settings import CHARACTERS
 from hal.play.settings import STAGES
 
@@ -23,6 +24,7 @@ class ModelOption:
     title: str
     detail: str
     manifest: str
+    identities: tuple[Choice, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,18 +54,36 @@ def write_catalog(root: Path) -> Path:
         raise ValueError("stage a single O65 checkpoint pair")
     trained = manifests[0]
     metadata = read_training_manifest(trained)
-    verified_checkpoint(trained)
+    trained_checkpoint = verified_checkpoint(trained)
     reference = root / "reference/reference.json"
-    verified_checkpoint(reference)
+    reference_checkpoint = verified_checkpoint(reference)
     from hal.play.o59_checkpoint import load_o59
 
-    load_o59(root / "o59/o59.json")
+    o59 = load_o59(root / "o59/o59.json")
     catalog = Catalog(
-        1,
+        2,
         (
-            ModelOption("o59", "059 247M", "Original pretrained, update 131,072", "o59/o59.json"),
-            ModelOption("pi_ref", "pi_ref", "Original pretrained policy", "reference/reference.json"),
-            ModelOption("o65", "O65", f"Self-play, update {metadata['update']:,}", f"checkpoint/{trained.name}"),
+            ModelOption(
+                "o59",
+                "059 247M",
+                "Original pretrained, update 131,072",
+                "o59/o59.json",
+                tuple(Choice(*choice) for choice in identity_choices(o59.model)),
+            ),
+            ModelOption(
+                "pi_ref",
+                "pi_ref",
+                "Original pretrained policy",
+                "reference/reference.json",
+                tuple(Choice(*choice) for choice in identity_choices(reference_checkpoint.model)),
+            ),
+            ModelOption(
+                "o65",
+                "O65",
+                f"Self-play, update {metadata['update']:,}",
+                f"checkpoint/{trained.name}",
+                tuple(Choice(*choice) for choice in identity_choices(trained_checkpoint.model)),
+            ),
         ),
         tuple(Choice(name, _NAMES.get(name, name.replace("_", " ").title())) for name in CHARACTERS),
         tuple(Choice(name, _NAMES.get(name, name.replace("_", " ").title())) for name in STAGES),

@@ -17,7 +17,7 @@ def next_game(path: Path, settings: Settings, revision: int) -> Settings | None:
     if not path.exists():
         return None
     raw = json.loads(path.read_text())
-    if not isinstance(raw, dict) or set(raw) != {
+    fields = {
         "version",
         "revision",
         "character",
@@ -25,9 +25,13 @@ def next_game(path: Path, settings: Settings, revision: int) -> Settings | None:
         "stage",
         "player1_sd_stocks",
         "player2_sd_stocks",
-    }:
+    }
+    if not isinstance(raw, dict):
         raise ValueError("invalid next-game request fields")
-    if type(raw["version"]) is not int or raw["version"] != 1 or type(raw["revision"]) is not int:
+    expected = fields | {"player1_identity", "player2_identity"} if raw.get("version") == 2 else fields
+    if set(raw) != expected:
+        raise ValueError("invalid next-game request fields")
+    if type(raw["version"]) is not int or raw["version"] not in (1, 2) or type(raw["revision"]) is not int:
         raise ValueError("invalid next-game request version or revision")
     if raw["revision"] == revision - 1:
         return None
@@ -40,6 +44,8 @@ def next_game(path: Path, settings: Settings, revision: int) -> Settings | None:
         stage=raw["stage"],
         player1_sd_stocks=raw["player1_sd_stocks"],
         player2_sd_stocks=raw["player2_sd_stocks"],
+        player1_identity=raw.get("player1_identity", settings.player1_identity),
+        player2_identity=raw.get("player2_identity", settings.player2_identity),
     )
 
 

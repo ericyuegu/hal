@@ -44,7 +44,7 @@ struct HALApplication: App {
                         }
                     }
                 }
-        }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
+        }.windowStyle(.hiddenTitleBar).windowResizability(.contentMinSize)
         .commands { CommandGroup(replacing: .newItem) {} }
     }
 }
@@ -68,7 +68,7 @@ enum Entry {
             AppDelegate.controller = controller
             if args.count == 3 && args[1] == "--preview" {
                 let app = NSApplication.shared
-                app.appearance = NSAppearance(named: .darkAqua)
+                app.appearance = NSAppearance(named: .aqua)
                 let view = NSHostingView(rootView: PlayWindow(controller: controller))
                 let size = view.fittingSize
                 view.frame = NSRect(origin: .zero, size: size)

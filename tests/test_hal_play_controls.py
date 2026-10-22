@@ -67,6 +67,8 @@ def test_settings_migrate_then_preserve_selected_model_and_live_values(tmp_path:
     path = tmp_path / "settings.json"
     old = asdict(Settings())
     for name in (
+        "player1_identity",
+        "player2_identity",
         "o59_timing",
         "model",
         "lambda_value",

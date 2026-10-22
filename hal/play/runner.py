@@ -25,6 +25,7 @@ from hal.play.checkpoint import verified_checkpoint
 from hal.play.conditioning import Conditioning
 from hal.play.conditioning import LiveConditioning
 from hal.play.handicap import StockHandicap
+from hal.play.identity import resolve_identity
 from hal.play.inference import Backend
 from hal.play.inference import LocalPolicy
 from hal.play.o59_checkpoint import O59Checkpoint
@@ -132,6 +133,8 @@ def run_match(
     precision = "fp32" if isinstance(checkpoint, O59Checkpoint) else checkpoint.model.decoder_precision
     revision = source_revision()
     matchup, ports = match_setup(settings)
+    selections = {1: settings.player1_identity, 2: settings.player2_identity}
+    player_ids = tuple(resolve_identity(checkpoint.model, selections[port]) for port in ports)
     output.mkdir(parents=True, exist_ok=True)
     replay_dir = output / "replays"
     replay_dir.mkdir(exist_ok=True)
@@ -144,7 +147,7 @@ def run_match(
     (output / "run.json").write_text(
         json.dumps(
             {
-                "format": "hal.play.run.v1",
+                "format": "hal.play.run.v2",
                 "source_revision": revision,
                 "started_at_unix": time.time(),
                 "model_kind": kind,
@@ -157,7 +160,7 @@ def run_match(
                 "graphics_backend": graphics_backend,
                 "delay": delay,
                 "replan": replan,
-                "player_id": 0,
+                "player_ids": dict(zip(ports, player_ids, strict=True)),
                 "decoder_precision": precision,
                 "conditioning_history": "conditioning-history.jsonl",
                 "environment": {
@@ -177,9 +180,9 @@ def run_match(
     with torch.inference_mode(), ExitStack() as cleanup:
         torch.set_num_threads(1)
         policy = (
-            O59Policy(checkpoint, ports, seed=seed, backend=backend, delay=delay, replan=replan)
+            O59Policy(checkpoint, ports, seed=seed, backend=backend, delay=delay, replan=replan, player_ids=player_ids)
             if isinstance(checkpoint, O59Checkpoint)
-            else LocalPolicy(checkpoint, ports, seed=seed, backend=backend)
+            else LocalPolicy(checkpoint, ports, seed=seed, backend=backend, player_ids=player_ids)
         )
         cleanup.callback(policy.close)
         policy.set_conditioning(initial_conditioning)
@@ -293,12 +296,12 @@ def run_match(
                 "percentile": initial_conditioning.percentile,
                 "final_conditioning": asdict(policy.conditioning),
                 "conditioning_history": "conditioning-history.jsonl",
-                "player_id": 0,
+                "player_ids": dict(zip(ports, player_ids, strict=True)),
                 "decoder_precision": precision,
                 "model_kind": kind,
                 "source_revision": revision,
                 "timing_variance_ms": timing_variance,
-                "format": "hal.play.match.v1",
+                "format": "hal.play.match.v2",
                 "inference_ms": (
                     {
                         "mean": float(np.mean(policy.inference_seconds) * 1000),

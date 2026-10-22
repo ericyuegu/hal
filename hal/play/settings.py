@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from hal.play.conditioning import Conditioning
+from hal.play.identity import validate_identity_selection
 
 Mode = Literal["play", "watch"]
 Model = Literal["o65", "pi_ref", "o59"]
@@ -55,6 +56,8 @@ class Settings:
     player1_sd_stocks: int = 0
     player2_sd_stocks: int = 0
     o59_timing: str = "6/3"
+    player1_identity: str = "masked"
+    player2_identity: str = "masked"
 
     @property
     def timing(self) -> tuple[int, int]:
@@ -64,6 +67,8 @@ class Settings:
 
     def __post_init__(self) -> None:
         Conditioning(self.lambda_value, self.percentile)
+        validate_identity_selection(self.player1_identity)
+        validate_identity_selection(self.player2_identity)
         if any(type(n) is not int or not 0 <= n <= 4 for n in (self.player1_sd_stocks, self.player2_sd_stocks)):
             raise ValueError("starting stock losses must be integers in [0, 4]")
         if self.o59_timing not in ("4/2", "6/3"):
@@ -88,7 +93,7 @@ def application_directory() -> Path:
 def save_settings(path: Path, settings: Settings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".partial")
-    temporary.write_text(json.dumps({"version": 4, **asdict(settings)}, indent=2) + "\n")
+    temporary.write_text(json.dumps({"version": 5, **asdict(settings)}, indent=2) + "\n")
     temporary.replace(path)
 
 
@@ -107,7 +112,9 @@ def load_settings(path: Path) -> Settings:
         expected |= {"player1_character", "player1_sd_stocks", "player2_sd_stocks"}
     if version >= 4:
         expected |= {"o59_timing"}
-    if version not in (1, 2, 3, 4):
+    if version >= 5:
+        expected |= {"player1_identity", "player2_identity"}
+    if version not in (1, 2, 3, 4, 5):
         raise ValueError("unsupported HAL Play settings version")
     if set(data) != expected:
         raise ValueError("unsupported HAL Play settings fields")
@@ -124,4 +131,6 @@ def load_settings(path: Path) -> Settings:
         data.get("player1_sd_stocks", 0),
         data.get("player2_sd_stocks", 0),
         data.get("o59_timing", "6/3"),
+        data.get("player1_identity", "masked"),
+        data.get("player2_identity", "masked"),
     )

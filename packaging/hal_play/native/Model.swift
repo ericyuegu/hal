@@ -5,13 +5,39 @@ import UniformTypeIdentifiers
 struct Choice: Codable, Identifiable {
     let id: String
     let title: String
-    var detail: String? = nil
+    var detail: String?
+    let searchText: String
+    enum CodingKeys: String, CodingKey { case id, title, detail }
+    init(id: String, title: String, detail: String? = nil) {
+        self.id = id; self.title = title; self.detail = detail
+        self.searchText = (title + " " + id).lowercased()
+    }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(id: try values.decode(String.self, forKey: .id), title: try values.decode(String.self, forKey: .title),
+                  detail: try values.decodeIfPresent(String.self, forKey: .detail))
+    }
+}
+func matchingChoices(_ choices: [Choice], query: String) -> [Choice] {
+    let query = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return Array(choices.lazy.filter { query.isEmpty || $0.searchText.contains(query) }.prefix(100))
+}
+func validIdentitySelection(_ value: String) -> Bool {
+    value == "masked" || ["rank:PLATINUM", "rank:DIAMOND", "rank:MASTER"].contains(value) ||
+        (value.hasPrefix("code:") && value.count > 5 && value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
+         !value.unicodeScalars.contains(where: { $0.value < 32 }))
+}
+func parsePercentile(_ text: String) throws -> Double {
+    guard let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)), value.isFinite,
+          (0.1...0.999).contains(value) else { throw SettingsError.invalid }
+    return value
 }
 struct PolicyChoice: Codable, Identifiable {
     let id: String
     let title: String
     let detail: String
     let manifest: String
+    let identities: [Choice]
 }
 struct Catalog: Codable {
     let version: Int
@@ -22,9 +48,11 @@ struct Catalog: Codable {
     static func load(_ root: URL) throws -> Catalog {
         let data = try Data(contentsOf: root.appendingPathComponent("models.json"))
         let catalog = try JSONDecoder().decode(Catalog.self, from: data)
-        guard catalog.version == 1, Set(catalog.models.map(\.id)) == ["o65", "pi_ref", "o59"],
+        guard catalog.version == 2, Set(catalog.models.map(\.id)) == ["o65", "pi_ref", "o59"],
               !catalog.characters.isEmpty, !catalog.stages.isEmpty,
-              catalog.models.allSatisfy({ !$0.manifest.hasPrefix("/") && !$0.manifest.split(separator: "/").contains("..") }) else {
+              catalog.models.allSatisfy({ !$0.manifest.hasPrefix("/") && !$0.manifest.split(separator: "/").contains("..") &&
+                  $0.identities.first?.id == "masked" && Set($0.identities.map(\.id)).count == $0.identities.count &&
+                  $0.identities.allSatisfy({ validIdentitySelection($0.id) }) }) else {
             throw SettingsError.invalid
         }
         return catalog
@@ -35,7 +63,7 @@ enum SettingsError: LocalizedError {
     var errorDescription: String? { "HAL Play settings or bundled models are invalid." }
 }
 struct PlaySettings: Codable, Equatable {
-    var version = 4
+    var version = 5
     var slippi = ""
     var iso = ""
     var mode = "play"
@@ -48,6 +76,8 @@ struct PlaySettings: Codable, Equatable {
     var lambda_value = 1.0
     var percentile = 0.95
     var o59_timing = "6/3"
+    var player1_identity = "masked"
+    var player2_identity = "masked"
 
     static func load(_ url: URL, catalog: Catalog) throws -> PlaySettings {
         guard FileManager.default.fileExists(atPath: url.path) else { return PlaySettings() }
@@ -60,16 +90,19 @@ struct PlaySettings: Codable, Equatable {
         let v2 = fields.union(["model", "lambda_value", "percentile"])
         let v3 = v2.union(["player1_character", "player1_sd_stocks", "player2_sd_stocks"])
         let v4 = v3.union(["o59_timing"])
-        guard (1...4).contains(version), Set(raw.keys) == [fields, v2, v3, v4][version - 1] else { throw SettingsError.invalid }
+        let v5 = v4.union(["player1_identity", "player2_identity"])
+        guard (1...5).contains(version), Set(raw.keys) == [fields, v2, v3, v4, v5][version - 1] else { throw SettingsError.invalid }
         if version < 2 { raw["model"] = "o65"; raw["lambda_value"] = 1.0; raw["percentile"] = 0.95 }
         if version < 3 { raw["player1_character"] = raw["character"]; raw["player1_sd_stocks"] = 0; raw["player2_sd_stocks"] = 0 }
         if version < 4 { raw["o59_timing"] = "6/3" }
-        raw["version"] = 4
+        if version < 5 { raw["player1_identity"] = "masked"; raw["player2_identity"] = "masked" }
+        raw["version"] = 5
         let settings = try JSONDecoder().decode(PlaySettings.self, from: JSONSerialization.data(withJSONObject: raw))
         guard settings.lambda_value.isFinite, (0.01...100).contains(settings.lambda_value),
               settings.percentile.isFinite, (0.1...0.999).contains(settings.percentile),
               (0...4).contains(settings.player1_sd_stocks), (0...4).contains(settings.player2_sd_stocks),
               ["4/2", "6/3"].contains(settings.o59_timing),
+              validIdentitySelection(settings.player1_identity), validIdentitySelection(settings.player2_identity),
               ["play", "watch"].contains(settings.mode),
               catalog.characters.contains(where: { $0.id == settings.character }),
               catalog.characters.contains(where: { $0.id == settings.player1_character }),
@@ -107,18 +140,50 @@ final class MatchController: ObservableObject {
     private var conditionRevision = 0
     private var sentCondition: [Double]?
     var onStopped: (() -> Void)?
+    private var saveTask: Task<Void, Never>?
+    private var conditionTask: Task<Void, Never>?
+    private let identityIDs: [String: Set<String>]
 
     init(resources: URL, runtime: URL, directory: URL) throws {
         self.resources = resources; self.runtime = runtime; self.directory = directory
         catalog = try Catalog.load(resources)
+        identityIDs = Dictionary(uniqueKeysWithValues: catalog.models.map { ($0.id, Set($0.identities.map(\.id))) })
         settings = try PlaySettings.load(directory.appendingPathComponent("settings.json"), catalog: catalog)
         let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app")
         if settings.slippi.isEmpty && FileManager.default.fileExists(atPath: installed.path) { settings.slippi = installed.path }
     }
-    var ready: Bool { !settings.slippi.isEmpty && !settings.iso.isEmpty }
+    var identitiesValid: Bool {
+        guard let ids = identityIDs[settings.model] else { return false }
+        return ids.contains(settings.player2_identity) && (settings.mode == "play" || ids.contains(settings.player1_identity))
+    }
+    var ready: Bool { !settings.slippi.isEmpty && !settings.iso.isEmpty && identitiesValid }
+    var readinessMessage: String {
+        identitiesValid ? "Choose your game files to continue" : "Choose identities available in this model."
+    }
     var selectedPolicy: PolicyChoice { catalog.models.first(where: { $0.id == settings.model })! }
+    func settingsChanged() {
+        saveTask?.cancel()
+        saveTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+            guard let self else { return }
+            self.saveTask = nil
+            do { try self.persist() } catch { self.show(error) }
+        }
+        guard process != nil, conditionTask == nil else { return }
+        conditionTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
+            guard let self else { return }
+            self.conditionTask = nil
+            do { try self.publishPendingConditioning() } catch { self.show(error) }
+        }
+    }
     func persist() throws {
+        saveTask?.cancel(); saveTask = nil
+        conditionTask?.cancel(); conditionTask = nil
         try settings.save(directory.appendingPathComponent("settings.json"))
+        try publishPendingConditioning()
+    }
+    private func publishPendingConditioning() throws {
         if process != nil, let output, sentCondition != [settings.lambda_value, settings.percentile] {
             conditionRevision += 1
             try publishConditioning(output, revision: conditionRevision)
@@ -156,17 +221,20 @@ final class MatchController: ObservableObject {
             do {
                 try persist()
                 struct Request: Encodable {
-                    let version = 1
+                    let version = 2
                     let revision: Int
                     let character: String
                     let player1_character: String
                     let player1_sd_stocks: Int
                     let player2_sd_stocks: Int
                     let stage: String
+                    let player1_identity: String
+                    let player2_identity: String
                 }
                 let request = Request(revision: completedGame, character: settings.character,
                                       player1_character: settings.player1_character, player1_sd_stocks: settings.player1_sd_stocks,
-                                      player2_sd_stocks: settings.player2_sd_stocks, stage: settings.stage)
+                                      player2_sd_stocks: settings.player2_sd_stocks, stage: settings.stage,
+                                      player1_identity: settings.player1_identity, player2_identity: settings.player2_identity)
                 try JSONEncoder().encode(request).write(to: output.appendingPathComponent("next-game.json"), options: .atomic)
                 requestedGame = completedGame; waiting = false; status = "Starting next game..."
             } catch { show(error) }
@@ -230,6 +298,7 @@ final class MatchController: ObservableObject {
         kill(-worker.processIdentifier, SIGKILL)
         if worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
     }
+    private func updateStatus(_ value: String) { if status != value { status = value } }
     func poll() {
         guard let worker = process else { return }
         if worker.isRunning {
@@ -239,12 +308,14 @@ final class MatchController: ObservableObject {
                 if let data = try? Data(contentsOf: output.appendingPathComponent("session-state.json")),
                    let state = try? JSONDecoder().decode(State.self, from: data), state.version == 1 {
                     completedGame = state.game
-                    waiting = state.state == "waiting" && state.game > requestedGame
-                    if waiting { status = "Game finished. Choose characters and stage, then start another."; return }
+                    let nextWaiting = state.state == "waiting" && state.game > requestedGame
+                    if waiting != nextWaiting { waiting = nextWaiting }
+                    if waiting { updateStatus("Game finished. Choose characters and stage, then start another."); return }
                 }
+                if status == "Watching bots" || status == "Match in progress" { return }
                 let replays = (try? FileManager.default.contentsOfDirectory(atPath: output.appendingPathComponent("replays").path)) ?? []
-                if replays.contains(where: { $0.hasSuffix(".slp") }) { status = settings.mode == "watch" ? "Watching bots" : "Match in progress" }
-                else if dolphinPID() != nil { status = settings.mode == "play" ? "Choose your character in Dolphin" : "Starting Dolphin..." }
+                if replays.contains(where: { $0.hasSuffix(".slp") }) { updateStatus(settings.mode == "watch" ? "Watching bots" : "Match in progress") }
+                else if dolphinPID() != nil { updateStatus(settings.mode == "play" ? "Choose your character in Dolphin" : "Starting Dolphin...") }
             }
             return
         }

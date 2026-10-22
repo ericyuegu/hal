@@ -17,8 +17,19 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try JSONSerialization.data(withJSONObject: old).write(to: path)
     var migrated = try PlaySettings.load(path, catalog: catalog)
     try require(migrated.model == "o65" && migrated.percentile == 0.95 && migrated.lambda_value == 1, "settings migration failed")
-    try require(migrated.o59_timing == "6/3" && migrated.version == 4, "059 timing migration failed")
+    try require(migrated.o59_timing == "6/3" && migrated.version == 5, "059 timing migration failed")
     migrated.model = "o59"; migrated.o59_timing = "4/2"; migrated.percentile = 0.3; migrated.lambda_value = 10
+    try require(migrated.player1_identity == "masked" && migrated.player2_identity == "masked", "identity migration failed")
+    migrated.player1_identity = "rank:MASTER"; migrated.player2_identity = "rank:DIAMOND"
+    try require(try parsePercentile(" 0.91234 ") == 0.91234, "typed percentile lost precision")
+    for value in ["", "nan", "inf", "0.09", "1.0", "abc"] {
+        var refused = false; do { _ = try parsePercentile(value) } catch { refused = true }
+        try require(refused, "invalid typed percentile accepted")
+    }
+    let identities = catalog.models.first(where: { $0.id == "o59" })!.identities
+    try require(matchingChoices(identities, query: "").count == 100, "identity menu exceeds display limit")
+    let last = identities.last!
+    try require(matchingChoices(identities, query: last.title.lowercased()).contains(where: { $0.id == last.id }), "identity search missed a checkpoint player")
     migrated.character = "FALCO"; migrated.player1_character = "MARTH"
     migrated.player1_sd_stocks = 2; migrated.player2_sd_stocks = 1
     try migrated.save(path)
@@ -74,9 +85,11 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try require(controller.waiting, "completed game did not enable selection")
     controller.settings.player1_character = "MARTH"; controller.settings.character = "FALCO"; controller.settings.stage = "DREAMLAND"
     controller.settings.player1_sd_stocks = 2; controller.settings.player2_sd_stocks = 1
+    controller.settings.player1_identity = "rank:MASTER"; controller.settings.player2_identity = "rank:DIAMOND"
     controller.start()
     let request = try JSONSerialization.jsonObject(with: Data(contentsOf: first.appendingPathComponent("next-game.json"))) as! [String: Any]
     try require(request["player1_character"] as? String == "MARTH" && request["character"] as? String == "FALCO" && request["stage"] as? String == "DREAMLAND", "next matchup request failed")
+    try require(request["version"] as? Int == 2 && request["player1_identity"] as? String == "rank:MASTER" && request["player2_identity"] as? String == "rank:DIAMOND", "next game identities failed")
     try require(request["player1_sd_stocks"] as? Int == 2 && request["player2_sd_stocks"] as? Int == 1, "stock handicap request failed")
     try require(!controller.waiting && outputs().count == 1 && (try String(contentsOf: first.appendingPathComponent("worker.pid"))) == workerPID, "next game replaced the worker")
     controller.stop(rematch: true)
@@ -107,7 +120,7 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     try require(unrelated.isRunning, "idle cleanup used a stale process ID")
     try savedPID.write(to: staleFile, atomically: true, encoding: .utf8)
-    let result: [String: Any] = ["o59_timing": true, "settings_migration": true, "settings_persistence": true, "separate_characters": true, "next_game_same_worker": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
+    let result: [String: Any] = ["typed_percentile": true, "identity_search": true, "player_identities": true, "o59_timing": true, "settings_migration": true, "settings_persistence": true, "separate_characters": true, "next_game_same_worker": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
     try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report)
 }
 
@@ -118,6 +131,8 @@ final class LiveExercise {
     private var timer: Timer?
     private var phase = 0
     private var changedAt = Date()
+    private var requestedAt: Date?
+    private var liveUpdateMilliseconds: [Double] = []
     private let deadline = Date().addingTimeInterval(100)
     init(controller: MatchController, report: URL) { self.controller = controller; self.report = report }
     private func outputs() -> [URL] {
@@ -147,11 +162,13 @@ final class LiveExercise {
                     controller.settings.player1_character = "MARTH"; controller.settings.character = "FALCO"
                     controller.settings.stage = "DREAMLAND"; controller.settings.player1_sd_stocks = 1
                     controller.settings.player2_sd_stocks = 0
+                    controller.settings.player1_identity = "rank:DIAMOND"; controller.settings.player2_identity = "masked"
                     controller.start(); phase = 11; exerciseNote("Next matchup requested after game finished")
                 } else if phase == 11 && changes > 0 {
                     controller.settings.percentile = 0.5; controller.settings.lambda_value = 2; try controller.persist()
-                    phase = 12
+                    requestedAt = Date(); phase = 12
                 } else if phase == 12 && changes > 1 {
+                    if let requestedAt { liveUpdateMilliseconds.append(Date().timeIntervalSince(requestedAt) * 1000) }
                     phase = 13; changedAt = Date()
                 } else if phase == 13 && Date().timeIntervalSince(changedAt) > 1 {
                     timer?.invalidate(); NSApp.terminate(nil)
@@ -160,15 +177,17 @@ final class LiveExercise {
             }
             if phase == 0 && playing(1) {
                 controller.settings.percentile = 0.5; controller.settings.lambda_value = 2; try controller.persist()
-                exerciseNote("First live update requested"); phase = 1
+                requestedAt = Date(); exerciseNote("First live update requested"); phase = 1
             } else if phase == 1 && playing(1, changes: 2) {
+                if let requestedAt { liveUpdateMilliseconds.append(Date().timeIntervalSince(requestedAt) * 1000) }
                 phase = 2; changedAt = Date(); exerciseNote("First live update applied")
             } else if phase == 2 && Date().timeIntervalSince(changedAt) > 1 {
                 controller.stop(rematch: true); phase = 3
             } else if phase == 3 && playing(2) {
                 controller.settings.percentile = 0.99; controller.settings.lambda_value = 0.5; try controller.persist()
-                phase = 4; exerciseNote("Second live update requested")
+                requestedAt = Date(); phase = 4; exerciseNote("Second live update requested")
             } else if phase == 4 && playing(2, changes: 2) {
+                if let requestedAt { liveUpdateMilliseconds.append(Date().timeIntervalSince(requestedAt) * 1000) }
                 phase = 5; changedAt = Date(); exerciseNote("Second live update applied")
             } else if phase == 5 && Date().timeIntervalSince(changedAt) > 1 {
                 phase = 6; timer?.invalidate(); NSApp.terminate(nil)
@@ -177,7 +196,7 @@ final class LiveExercise {
     }
     func finish() {
         let result: [String: Any] = ["complete": phase == 6 || phase == 13, "model": controller.settings.model,
-                                    "running_at_exit": controller.running, "matches": outputs().map(\.path)]
+                                    "live_update_observed_ms": liveUpdateMilliseconds, "running_at_exit": controller.running, "matches": outputs().map(\.path)]
         do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report) }
         catch { fputs("Native exercise report: \(error)\n", stderr) }
     }

@@ -1,9 +1,11 @@
 import SwiftUI
 
-private let ink = Color(red: 0.065, green: 0.080, blue: 0.100)
-private let panel = Color(red: 0.10, green: 0.12, blue: 0.15)
-private let accent = Color(red: 1.0, green: 0.40, blue: 0.30)
-private let muted = Color(red: 0.57, green: 0.62, blue: 0.69)
+private let ink = Color(red: 13/255, green: 16/255, blue: 19/255)
+private let panel = Color.white
+private let wash = Color(red: 242/255, green: 244/255, blue: 245/255)
+private let line = Color(red: 228/255, green: 231/255, blue: 234/255)
+private let accent = Color(red: 14/255, green: 110/255, blue: 99/255)
+private let muted = Color(red: 92/255, green: 100/255, blue: 108/255)
 
 struct ActionStyle: ButtonStyle {
     var prominent = false
@@ -11,8 +13,8 @@ struct ActionStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 18).frame(height: 42)
-            .foregroundColor(prominent ? .white : Color.white.opacity(0.88))
-            .background((prominent ? accent : Color.white.opacity(0.07)).opacity(configuration.isPressed ? 0.7 : 1))
+            .foregroundColor(prominent ? .white : ink)
+            .background((prominent ? accent : wash).opacity(configuration.isPressed ? 0.7 : 1))
             .clipShape(RoundedRectangle(cornerRadius: 11))
             .contentShape(RoundedRectangle(cornerRadius: 11)).opacity(enabled ? 1 : 0.35)
     }
@@ -26,7 +28,7 @@ struct Card<Content: View>: View {
             content
         }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
             .background(panel).clipShape(RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(0.055), lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 18).stroke(line, lineWidth: 1))
     }
 }
 struct ModeCard: View {
@@ -41,16 +43,16 @@ struct ModeCard: View {
                 Image(systemName: icon).font(.system(size: 22, weight: .medium)).foregroundColor(selected ? accent : muted)
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(.white)
+                    Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
                     Text(detail).font(.system(size: 11)).foregroundColor(muted)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 16)).foregroundColor(selected ? accent : Color.white.opacity(0.18))
+                    .font(.system(size: 16)).foregroundColor(selected ? accent : muted.opacity(0.4))
             }.padding(18).frame(maxWidth: .infinity, minHeight: 48)
-                .background(selected ? accent.opacity(0.07) : Color.white.opacity(0.025))
+                .background(selected ? accent.opacity(0.07) : wash)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? accent.opacity(0.7) : Color.white.opacity(0.07), lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? accent.opacity(0.7) : line, lineWidth: 1))
                 .contentShape(RoundedRectangle(cornerRadius: 14))
         }.buttonStyle(.plain)
     }
@@ -63,9 +65,10 @@ struct SelectRow: View {
     @State private var query = ""
     @FocusState private var searching: Bool
     private var selected: Choice? { choices.first(where: { $0.id == value }) }
-    private var filtered: [Choice] { choices.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) } }
+    private var filtered: [Choice] { matchingChoices(choices, query: query) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let selected = selected
+        return VStack(alignment: .leading, spacing: 8) {
             Text(label).font(.system(size: 11, weight: .medium)).foregroundColor(muted)
             Button { query = ""; open.toggle() } label: {
                 HStack {
@@ -76,10 +79,10 @@ struct SelectRow: View {
                     Spacer()
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundColor(muted)
                 }.padding(.horizontal, 13).padding(.vertical, selected?.detail == nil ? 12 : 13)
-                    .background(Color.white.opacity(0.035)).clipShape(RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.07), lineWidth: 1))
+                    .background(wash).clipShape(RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(line, lineWidth: 1))
                     .contentShape(RoundedRectangle(cornerRadius: 9))
-            }.buttonStyle(.plain).foregroundColor(.white).accessibilityLabel(label).accessibilityValue(selected?.title ?? value)
+            }.buttonStyle(.plain).foregroundColor(ink).accessibilityLabel(label).accessibilityValue(selected?.title ?? value)
             .popover(isPresented: $open, arrowEdge: .bottom) {
                 VStack(spacing: 6) {
                     if choices.count > 8 {
@@ -88,7 +91,7 @@ struct SelectRow: View {
                             .onSubmit { if let item = filtered.first { value = item.id; open = false } }
                     }
                     ScrollView {
-                        VStack(spacing: 2) {
+                        LazyVStack(spacing: 2) {
                             ForEach(filtered) { item in
                                 Button { value = item.id; open = false } label: {
                                     HStack(spacing: 10) {
@@ -99,14 +102,15 @@ struct SelectRow: View {
                                         Spacer()
                                         if item.id == value { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundColor(accent) }
                                     }.padding(11).frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(item.id == value ? Color.white.opacity(0.06) : .clear)
+                                        .background(item.id == value ? line : .clear)
                                         .clipShape(RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                             }
+                            if choices.count > 100 { Text("Search for a rank or exact connect code").font(.system(size: 10)).foregroundColor(muted).padding(8) }
                             if filtered.isEmpty { Text("No matches").font(.system(size: 12)).foregroundColor(muted).padding(12) }
                         }
                     }.frame(maxHeight: CGFloat(min(choices.count * (selected?.detail == nil ? 39 : 56), 280)))
-                }.padding(7).frame(width: 250).preferredColorScheme(.dark).onExitCommand { open = false }
+                }.padding(7).frame(width: 250).preferredColorScheme(.light).onExitCommand { open = false }
             }
         }
     }
@@ -120,9 +124,9 @@ struct FileRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon).font(.system(size: 18, weight: .regular)).foregroundColor(muted)
-                    .frame(width: 34, height: 38).background(Color.white.opacity(0.035)).clipShape(RoundedRectangle(cornerRadius: 9))
+                    .frame(width: 34, height: 38).background(wash).clipShape(RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                    Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(ink)
                     Text(path.isEmpty ? "Choose a file..." : URL(fileURLWithPath: path).lastPathComponent)
                         .font(.system(size: 11)).foregroundColor(path.isEmpty ? accent : muted)
                         .lineLimit(1).truncationMode(.middle)
@@ -132,6 +136,31 @@ struct FileRow: View {
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).help(path.isEmpty ? "Choose \(title)" : path)
             .accessibilityLabel("Choose \(title)")
+    }
+}
+struct PercentileField: View {
+    @Binding var value: Double
+    @State private var text = ""
+    @State private var invalid = false
+    @FocusState private var editing: Bool
+    private func commit() {
+        do { value = try parsePercentile(text); invalid = false }
+        catch { invalid = true }
+    }
+    var body: some View {
+        TextField("0.95", text: $text)
+            .font(.system(size: 12, weight: .medium, design: .monospaced))
+            .multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder).frame(width: 86)
+            .focused($editing).foregroundColor(invalid ? .red : ink)
+            .accessibilityLabel("Return percentile u value")
+            .help(invalid ? "Enter a number from 0.1 to 0.999." : "Type u, then press Return. Range: 0.1 to 0.999.")
+            .onAppear { text = String(format: "%.6g", value) }
+            .onSubmit { commit() }
+            .onChange(of: editing) { focused in if !focused { commit() } }
+            .onChange(of: value) { next in
+                if !editing { text = String(format: "%.6g", next); invalid = false }
+            }
+            .onExitCommand { text = String(format: "%.6g", value); invalid = false; editing = false }
     }
 }
 struct PlayWindow: View {
@@ -152,12 +181,13 @@ struct PlayWindow: View {
                 HStack(spacing: 6) {
                     Circle().fill(Color(red: 0.4, green: 0.78, blue: 0.6)).frame(width: 5, height: 5)
                     Text("LOCAL PLAY").font(.system(size: 9, weight: .semibold)).tracking(1.3).foregroundColor(muted)
-                }.padding(.horizontal, 12).padding(.vertical, 8).background(Color.white.opacity(0.035)).clipShape(Capsule())
+                }.padding(.horizontal, 12).padding(.vertical, 8).background(wash).clipShape(Capsule())
             }.padding(.top, 5)
             HStack(spacing: 12) {
                 ModeCard(title: "Play against bot", detail: "Adapter on port 1", icon: "gamecontroller", selected: controller.settings.mode == "play") { controller.settings.mode = "play" }
                 ModeCard(title: "Watch bots", detail: "Let them play", icon: "play.rectangle", selected: controller.settings.mode == "watch") { controller.settings.mode = "watch" }
             }.disabled(controller.running)
+            ScrollView {
             HStack(alignment: .top, spacing: 16) {
                 VStack(spacing: 16) {
                 Card(title: "Match") {
@@ -182,7 +212,7 @@ struct PlayWindow: View {
                                     Stepper("Player 1: SD first \(controller.settings.player1_sd_stocks)", value: $controller.settings.player1_sd_stocks, in: 0...4)
                                 }
                                 Stepper("\(controller.settings.mode == "watch" ? "Player 2" : "Bot"): SD first \(controller.settings.player2_sd_stocks)", value: $controller.settings.player2_sd_stocks, in: 0...4)
-                            }.font(.system(size: 12)).padding(20).frame(width: 310).preferredColorScheme(.dark)
+                            }.font(.system(size: 12)).padding(20).frame(width: 310).preferredColorScheme(.light)
                         }
                 }.disabled(controller.running && !controller.waiting)
                 HStack(alignment: .top, spacing: 10) {
@@ -195,7 +225,7 @@ struct PlayWindow: View {
                 VStack(spacing: 16) {
                     Card(title: "Game files") {
                         FileRow(title: "Slippi Dolphin", path: controller.settings.slippi, icon: "app") { controller.chooseFile(slippi: true) }
-                        Rectangle().fill(Color.white.opacity(0.06)).frame(height: 1)
+                        Rectangle().fill(line).frame(height: 1)
                         FileRow(title: "Melee disc image", path: controller.settings.iso, icon: "opticaldisc") { controller.chooseFile(slippi: false) }
                     }.disabled(controller.running)
                     Card(title: "Conditioning") {
@@ -204,7 +234,7 @@ struct PlayWindow: View {
                                 Text("u").font(.system(size: 12, weight: .semibold))
                                 Text("Return percentile").font(.system(size: 11)).foregroundColor(muted)
                                 Spacer()
-                                Text(String(format: "%.3f", controller.settings.percentile)).font(.system(size: 12, weight: .medium, design: .monospaced))
+                                PercentileField(value: $controller.settings.percentile)
                             }
                             Slider(value: $controller.settings.percentile, in: 0.1...0.999, step: 0.001).tint(accent)
                                 .accessibilityLabel("Return percentile u")
@@ -231,13 +261,22 @@ struct PlayWindow: View {
                                 .buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundColor(muted)
                         }
                     }
+                    Card(title: "Player identity") {
+                        if controller.settings.mode == "watch" {
+                            SelectRow(label: "Player 1", value: $controller.settings.player1_identity, choices: controller.selectedPolicy.identities)
+                        }
+                        SelectRow(label: controller.settings.mode == "watch" ? "Player 2" : "Bot", value: $controller.settings.player2_identity, choices: controller.selectedPolicy.identities)
+                        Text("Choose a rank or connect code before starting the next game.")
+                            .font(.system(size: 11)).foregroundColor(muted)
+                    }.disabled(controller.running && !controller.waiting)
                 }
             }
-            Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
+            }
+            Rectangle().fill(line).frame(height: 1)
             HStack(spacing: 8) {
                 if controller.running { ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 12) }
                 else { Circle().fill(controller.failed ? accent : muted).frame(width: 6, height: 6) }
-                Text(!controller.ready && !controller.running ? "Choose your game files to continue" : controller.status)
+                Text(!controller.ready && !controller.running ? controller.readinessMessage : controller.status)
                     .font(.system(size: 12)).foregroundColor(controller.failed ? accent : muted).lineLimit(2)
                 Spacer()
             }.frame(height: 18)
@@ -251,8 +290,10 @@ struct PlayWindow: View {
                     Label(controller.waiting ? "Start next game" : controller.settings.mode == "watch" ? "Start watching" : "Start match", systemImage: "play.fill").frame(minWidth: 115)
                 }.buttonStyle(ActionStyle(prominent: true)).disabled(!controller.ready || (controller.running && !controller.waiting)).keyboardShortcut(.return, modifiers: .command)
             }
-        }.padding(30).frame(width: 760).background(ink).foregroundColor(.white)
-            .preferredColorScheme(.dark)
-            .onChange(of: controller.settings) { _ in do { try controller.persist() } catch { controller.show(error) } }
+        }.padding(24)
+            .frame(minWidth: 640, idealWidth: 760, maxWidth: .infinity, minHeight: 600, idealHeight: 820, maxHeight: .infinity)
+            .background(panel).foregroundColor(ink)
+            .preferredColorScheme(.light).tint(accent)
+            .onChange(of: controller.settings) { _ in controller.settingsChanged() }
     }
 }

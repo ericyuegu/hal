@@ -27,6 +27,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--backend", choices=("cpu", "mps"), default="mps")
     parser.add_argument("--lambda-value", type=float, default=1.0)
+    parser.add_argument("--player1-identity", default="masked")
+    parser.add_argument("--player2-identity", default="masked")
     parser.add_argument("--o59-timing", choices=("4/2", "6/3"), default="6/3")
     parser.add_argument("--max-frames", type=int, default=60 * 60 * 12)
     parser.add_argument("--u", type=float, default=0.95)
@@ -48,6 +50,8 @@ def main() -> None:
         player1_sd_stocks=args.player1_sd_stocks,
         player2_sd_stocks=args.sd_stocks,
         o59_timing=args.o59_timing,
+        player1_identity=args.player1_identity,
+        player2_identity=args.player2_identity,
     )
     print(
         run_match(
