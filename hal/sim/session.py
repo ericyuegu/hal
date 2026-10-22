@@ -32,6 +32,7 @@ from typing import TypedDict
 
 import melee
 from loguru import logger
+from melee.slippstream import EnetDisconnected
 from melee.slippstream import SlippstreamClient
 
 from hal.data.index import PlayerEntry
@@ -219,7 +220,12 @@ class _CancellableDispatch:
         while True:
             if self.canceled():
                 raise SessionCanceled("local session canceled during frame read")
-            message = self.dispatch(True, min(0.005, max(0, deadline - time.monotonic())))
+            try:
+                message = self.dispatch(True, min(0.005, max(0, deadline - time.monotonic())))
+            except EnetDisconnected:
+                if self.canceled():
+                    raise SessionCanceled("local session canceled during receiver disconnect") from None
+                raise
             if message is not None or time.monotonic() >= deadline:
                 return message
 

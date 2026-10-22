@@ -152,14 +152,24 @@ final class MatchController: ObservableObject {
             worker.arguments = ["--worker", directory.appendingPathComponent("settings.json").path,
                                 resources.appendingPathComponent(selectedPolicy.manifest).path, output.path]
             worker.standardOutput = handle; worker.standardError = handle
+            worker.terminationHandler = { [weak self] completed in
+                guard let owner = self else { return }
+                let pid = completed.processIdentifier
+                DispatchQueue.main.async {
+                    guard owner.process?.processIdentifier == pid else { return }
+                    owner.poll()
+                }
+            }
             do { try worker.run() } catch { try? handle.close(); throw error }
             self.output = output; self.log = handle; process = worker
             running = true; stopping = false; failed = false; stoppedAt = nil
             status = "Preparing \(selectedPolicy.title)..."
-            timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
                 guard let owner = self else { return }
-                Task { @MainActor in owner.poll() }
+                DispatchQueue.main.async { owner.poll() }
             }
+            self.timer = timer
+            RunLoop.main.add(timer, forMode: .common)
         } catch { show(error) }
     }
     func stop(rematch: Bool = false) {
@@ -167,7 +177,9 @@ final class MatchController: ObservableObject {
         guard let worker = process else { if rematch { start() }; return }
         if stoppedAt == nil {
             stoppedAt = Date(); stopping = true; status = rematch ? "Preparing a rematch..." : "Finishing match..."
-            worker.terminate()
+            if kill(worker.processIdentifier, SIGTERM) != 0 && errno != ESRCH {
+                show(NSError(domain: NSPOSIXErrorDomain, code: Int(errno)))
+            }
         }
     }
     private func dolphinPID() -> Int32? {
@@ -193,6 +205,7 @@ final class MatchController: ObservableObject {
             return
         }
         let code = worker.terminationStatus
+        exerciseNote("Worker exited with code \(code)")
         forceStop(); process = nil; output = nil; running = false; stopping = false
         try? log?.close(); log = nil; timer?.invalidate(); timer = nil
         failed = code != 0 && stoppedAt == nil

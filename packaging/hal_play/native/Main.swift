@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+func exerciseNote(_ message: String) {
+    if CommandLine.arguments.contains("--exercise") { fputs("HAL Play: \(message)\n", stderr) }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static var controller: MatchController!
@@ -8,13 +12,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let controller = Self.controller!
+        exerciseNote("Quit requested, running=\(controller.running)")
         do { try controller.persist() } catch { controller.show(error); return .terminateCancel }
         guard controller.running else { return .terminateNow }
-        controller.onStopped = { sender.reply(toApplicationShouldTerminate: true) }
+        // Keep match callbacks running while cleanup finishes, then retry quit.
+        controller.onStopped = {
+            exerciseNote("Worker stopped, retrying quit")
+            DispatchQueue.main.async { sender.terminate(nil) }
+        }
         controller.stop()
-        return .terminateLater
+        return .terminateCancel
     }
-    func applicationWillTerminate(_ notification: Notification) { Self.controller?.forceStop(); Self.exercise?.finish() }
+    func applicationWillTerminate(_ notification: Notification) { exerciseNote("Application terminating"); Self.controller?.forceStop(); Self.exercise?.finish() }
 }
 
 struct HALApplication: App {

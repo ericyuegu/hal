@@ -108,10 +108,11 @@ final class LiveExercise {
     private func outputs() -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: controller.directory.appendingPathComponent("matches"), includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
     }
-    private func playing(_ count: Int) -> Bool {
+    private func playing(_ count: Int, changes: Int = 1) -> Bool {
         let matches = outputs()
-        guard matches.count == count else { return false }
-        return ((try? FileManager.default.contentsOfDirectory(atPath: matches[count - 1].appendingPathComponent("replays").path)) ?? []).contains { $0.hasSuffix(".slp") }
+        guard matches.count == count,
+              let history = try? String(contentsOf: matches[count - 1].appendingPathComponent("conditioning-history.jsonl")) else { return false }
+        return history.split(separator: "\n").count >= changes
     }
     func start() {
         controller.start()
@@ -124,19 +125,23 @@ final class LiveExercise {
         do {
             if phase == 0 && playing(1) {
                 controller.settings.percentile = 0.5; controller.settings.lambda_value = 2; try controller.persist()
-                phase = 1; changedAt = Date()
-            } else if phase == 1 && Date().timeIntervalSince(changedAt) > 1 {
-                controller.stop(rematch: true); phase = 2
-            } else if phase == 2 && playing(2) {
+                exerciseNote("First live update requested"); phase = 1
+            } else if phase == 1 && playing(1, changes: 2) {
+                phase = 2; changedAt = Date(); exerciseNote("First live update applied")
+            } else if phase == 2 && Date().timeIntervalSince(changedAt) > 1 {
+                controller.stop(rematch: true); phase = 3
+            } else if phase == 3 && playing(2) {
                 controller.settings.percentile = 0.99; controller.settings.lambda_value = 0.5; try controller.persist()
-                phase = 3; changedAt = Date()
-            } else if phase == 3 && Date().timeIntervalSince(changedAt) > 1 {
-                timer?.invalidate(); NSApp.terminate(nil)
+                phase = 4; exerciseNote("Second live update requested")
+            } else if phase == 4 && playing(2, changes: 2) {
+                phase = 5; changedAt = Date(); exerciseNote("Second live update applied")
+            } else if phase == 5 && Date().timeIntervalSince(changedAt) > 1 {
+                phase = 6; timer?.invalidate(); NSApp.terminate(nil)
             }
         } catch { controller.show(error) }
     }
     func finish() {
-        let result: [String: Any] = ["complete": phase == 3, "model": controller.settings.model,
+        let result: [String: Any] = ["complete": phase == 6, "model": controller.settings.model,
                                     "running_at_exit": controller.running, "matches": outputs().map(\.path)]
         do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report) }
         catch { fputs("Native exercise report: \(error)\n", stderr) }

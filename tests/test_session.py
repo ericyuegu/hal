@@ -503,3 +503,19 @@ def test_session_can_launch_windowed(monkeypatch: pytest.MonkeyPatch) -> None:
     session = Session(iso_path="unused.iso", dolphin_path="unused", fullscreen=False)
     session._boot()
     assert kwargs["fullscreen"] is False
+
+
+@pytest.mark.parametrize("cancel_on_disconnect", [False, True])
+def test_receiver_disconnect_preserves_cancellation_reason(cancel_on_disconnect: bool) -> None:
+    from melee.slippstream import EnetDisconnected
+
+    canceled = Mock(return_value=False)
+
+    def disconnect(_polling: bool, _timeout: float) -> None:
+        canceled.return_value = cancel_on_disconnect
+        raise EnetDisconnected()
+
+    dispatch = session_module._CancellableDispatch(disconnect, canceled)
+    expected = session_module.SessionCanceled if cancel_on_disconnect else EnetDisconnected
+    with pytest.raises(expected):
+        dispatch(True, 1)
