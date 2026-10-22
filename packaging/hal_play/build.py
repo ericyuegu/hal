@@ -59,7 +59,9 @@ def main() -> None:
     info["NSHumanReadableCopyright"] = "HAL Play, personal build"
     with plist_path.open("wb") as target:
         plistlib.dump(info, target)
-    for target in (native, app):
+    # PyInstaller signs its entry executable with the bundle Info.plist hash.
+    # Re-sign that helper after changing the bundle entry to the native window.
+    for target in (app / "Contents/MacOS/HAL Runtime", native, app):
         subprocess.run(["codesign", "--force", "--sign", "-", str(target)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
     print(app)
