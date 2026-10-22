@@ -45,7 +45,7 @@ def run_worker(settings_path: Path, manifest: Path, output: Path) -> None:
     canceled = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda _sig, _frame: canceled.set())
-    from hal.play.runner import run_match
+    from hal.play.games import run_games
     from hal.sim.session import SessionCanceled
 
     def dolphin_started(pid: int) -> None:
@@ -62,14 +62,13 @@ def run_worker(settings_path: Path, manifest: Path, output: Path) -> None:
         control = output / "conditioning.json"
         if not control.exists():
             write_conditioning(control, Conditioning(settings.lambda_value, settings.percentile), 0)
-        run_match(
+        run_games(
             settings,
             manifest,
             output,
             canceled.is_set,
             dolphin_started,
             seed=secrets.randbits(32),
-            control_path=control,
         )
     except SessionCanceled:
         if not canceled.is_set():

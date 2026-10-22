@@ -4,9 +4,11 @@ Unzip `HAL Play.app.zip`, move the app to Applications, open it. This personal b
 
 The native Mac window selects the existing Slippi Launcher netplay app when available. Otherwise, choose the installed [Slippi 3.6.4 Mac app](https://github.com/project-slippi/Ishiiruka/releases/tag/v3.6.4). Choose your Melee ISO, CISO, or GCM. The tested Slippi executable uses Rosetta on Apple Silicon. Keep your existing GameCube adapter driver.
 
-Select Play against bot for an adapter on port 1, choose your character in Dolphin. HAL controls port 2. Select Watch bots for independent decisions from the same model on both ports. Choose the model, bot character, stage before starting. Initial selections are O65, Fox, Battlefield. Select `pi_ref` for the original pretrained policy.
+Select Play against bot for an adapter on port 1, choose your character in Dolphin. HAL controls port 2. Select Watch bots for independent decisions from the same model on both ports. Choose the model, each bot's character, stage before starting. Initial selections are O65, Fox, Battlefield. Select `pi_ref` for the original pretrained policy.
 
-Use Start, Stop, Rematch to control matches. The app saves selections between launches, reads settings from the earlier Tkinter build. Open Logs & replays to inspect each match's log, replay, timing report.
+After a game finishes, Dolphin stays open. Choose characters and stage in HAL, use Start next game to continue in the connected Dolphin. Each game starts fresh policy histories and queued inputs. Stop closes the running session. Rematch starts another match. The app saves selections between launches, reads settings from the earlier Tkinter build. Open Logs & replays to inspect each match's log, replay, timing report.
+
+Open Match options for a starting stock handicap. Set SD first N independently for each bot, from zero to four. HAL walks those bots offstage before policy control begins. The other bot waits during those stock losses. Adapter input remains active. Zero preserves normal play. These settings also apply to the next game.
 
 ## Live conditioning
 
@@ -32,4 +34,4 @@ Retrieve the recorded pretrained checkpoint and statistics from `experiments/o65
 
 The runtime uses tested PyTorch 2.11.0. A local conditioner wrapper avoids its unsupported Tensor-and-bool tracing operation; focused tests compare BF16 modulation, sampled actions, live changes, cache handoffs, pending decodes. Replace that wrapper after the original conditioner passes the tracing parity checks.
 
-The CLI uses the same match runner: `uv run python scripts/play_o65.py MANIFEST --slippi '/path/to/Slippi Dolphin.app' --iso '/path/to/Melee.iso' --mode watch`. Add `--u 0.8 --lambda-value 1` for initial conditioning, `--control-file PATH` for atomic live requests, `--backend cpu` to measure CPU inference.
+The CLI uses the same match runner: `uv run python scripts/play_o65.py MANIFEST --slippi '/path/to/Slippi Dolphin.app' --iso '/path/to/Melee.iso' --mode watch`. Add `--player1-character MARTH --character FOX` for separate watch characters, `--sd-stocks 1` for the port 2 handicap, `--player1-sd-stocks 1` for port 1. The CLI ends after a game; the desktop keeps its session connected. Add `--u 0.8 --lambda-value 1` for initial conditioning, `--control-file PATH` for atomic live requests, `--backend cpu` to measure CPU inference.

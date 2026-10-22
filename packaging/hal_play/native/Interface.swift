@@ -136,6 +136,7 @@ struct FileRow: View {
 }
 struct PlayWindow: View {
     @ObservedObject var controller: MatchController
+    @State private var advanced = false
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(spacing: 14) {
@@ -161,10 +162,25 @@ struct PlayWindow: View {
                 VStack(spacing: 16) {
                 Card(title: "Match") {
                     SelectRow(label: "Model", value: $controller.settings.model,
-                              choices: controller.catalog.models.map { Choice(id: $0.id, title: $0.title, detail: $0.detail) })
-                    SelectRow(label: "Bot character", value: $controller.settings.character, choices: controller.catalog.characters)
+                              choices: controller.catalog.models.map { Choice(id: $0.id, title: $0.title, detail: $0.detail) }).disabled(controller.running)
+                    if controller.settings.mode == "watch" {
+                        SelectRow(label: "Player 1", value: $controller.settings.player1_character, choices: controller.catalog.characters)
+                    }
+                    SelectRow(label: controller.settings.mode == "watch" ? "Player 2" : "Bot character", value: $controller.settings.character, choices: controller.catalog.characters)
                     SelectRow(label: "Stage", value: $controller.settings.stage, choices: controller.catalog.stages)
-                }.disabled(controller.running)
+                    Button { advanced.toggle() } label: { Label("Match options", systemImage: "gearshape").font(.system(size: 11)).foregroundColor(muted) }
+                        .buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
+                        .popover(isPresented: $advanced, arrowEdge: .trailing) {
+                            VStack(alignment: .leading, spacing: 16) {
+                                Text("Starting stock handicap").font(.system(size: 13, weight: .semibold))
+                                Text("Give away stocks before the bots begin playing.").font(.system(size: 11)).foregroundColor(muted)
+                                if controller.settings.mode == "watch" {
+                                    Stepper("Player 1: SD first \(controller.settings.player1_sd_stocks)", value: $controller.settings.player1_sd_stocks, in: 0...4)
+                                }
+                                Stepper("\(controller.settings.mode == "watch" ? "Player 2" : "Bot"): SD first \(controller.settings.player2_sd_stocks)", value: $controller.settings.player2_sd_stocks, in: 0...4)
+                            }.font(.system(size: 12)).padding(20).frame(width: 310).preferredColorScheme(.dark)
+                        }
+                }.disabled(controller.running && !controller.waiting)
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: controller.settings.mode == "play" ? "cable.connector" : "person.2")
                         .font(.system(size: 14)).foregroundColor(accent.opacity(0.85)).frame(width: 20)
@@ -228,8 +244,8 @@ struct PlayWindow: View {
                 Button { controller.stop() } label: { Text("Stop") }.buttonStyle(ActionStyle()).disabled(!controller.running || controller.stopping)
                 Button { controller.stop(rematch: true) } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(ActionStyle()).disabled(!controller.ready || controller.stopping).help("Rematch").accessibilityLabel("Rematch")
                 Button { controller.start() } label: {
-                    Label(controller.settings.mode == "watch" ? "Start watching" : "Start match", systemImage: "play.fill").frame(minWidth: 115)
-                }.buttonStyle(ActionStyle(prominent: true)).disabled(!controller.ready || controller.running).keyboardShortcut(.return, modifiers: .command)
+                    Label(controller.waiting ? "Start next game" : controller.settings.mode == "watch" ? "Start watching" : "Start match", systemImage: "play.fill").frame(minWidth: 115)
+                }.buttonStyle(ActionStyle(prominent: true)).disabled(!controller.ready || (controller.running && !controller.waiting)).keyboardShortcut(.return, modifiers: .command)
             }
         }.padding(30).frame(width: 760).background(ink).foregroundColor(.white)
             .preferredColorScheme(.dark)

@@ -19,6 +19,9 @@ def main() -> None:
     parser.add_argument("--iso", type=Path, required=True)
     parser.add_argument("--mode", choices=("play", "watch"), default="play")
     parser.add_argument("--character", choices=CHARACTERS, default="FOX")
+    parser.add_argument("--player1-character", choices=CHARACTERS)
+    parser.add_argument("--sd-stocks", type=int, choices=range(5), default=0)
+    parser.add_argument("--player1-sd-stocks", type=int, choices=range(5), default=0)
     parser.add_argument("--stage", choices=STAGES, default="BATTLEFIELD")
     parser.add_argument("--output", type=Path, default=Path("runs/hal-play"))
     parser.add_argument("--seed", type=int, default=0)
@@ -39,6 +42,9 @@ def main() -> None:
         model=checkpoint_kind(args.manifest),
         lambda_value=args.lambda_value,
         percentile=args.u,
+        player1_character=args.player1_character or args.character,
+        player1_sd_stocks=args.player1_sd_stocks,
+        player2_sd_stocks=args.sd_stocks,
     )
     print(
         run_match(

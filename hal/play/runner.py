@@ -24,6 +24,7 @@ from hal.play.checkpoint import checkpoint_kind
 from hal.play.checkpoint import verified_checkpoint
 from hal.play.conditioning import Conditioning
 from hal.play.conditioning import LiveConditioning
+from hal.play.handicap import StockHandicap
 from hal.play.inference import Backend
 from hal.play.inference import LocalPolicy
 from hal.play.settings import Settings
@@ -60,44 +61,29 @@ def match_setup(settings: Settings) -> tuple[Matchup, tuple[int, ...]]:
     first = (
         PlayerSetup(1, character, controller_type=melee.ControllerType.GCN_ADAPTER)
         if settings.mode == "play"
-        else PlayerSetup(1, character)
+        else PlayerSetup(1, melee.Character[settings.player1_character])
     )
     return Matchup(melee.Stage[settings.stage], (first, PlayerSetup(2, character))), (
         2,
     ) if settings.mode == "play" else (1, 2)
 
 
-def run_match(
+def create_session(
     settings: Settings,
-    manifest: Path,
     output: Path,
     canceled: Callable[[], bool],
     on_dolphin_started: Callable[[int], None],
-    *,
-    seed: int,
-    max_frames: int = 60 * 60 * 12,
-    backend: Backend = "mps",
     graphics_backend: DolphinGraphicsBackend = "OGL",
-    control_path: Path | None = None,
-) -> MatchMetrics:
+) -> Session:
     executable = resolve_slippi(Path(settings.slippi))
     version = local_dolphin_version(executable)
     iso = Path(settings.iso).expanduser().resolve(strict=True)
-    if not iso.is_file() or iso.suffix.lower() not in (".iso", ".ciso", ".gcm"):
-        raise ValueError("select a Melee ISO, CISO, or GCM file")
-    kind = checkpoint_kind(manifest)
-    if settings.model != kind:
-        raise ValueError("selected model and checkpoint disagree")
-    checkpoint = verified_checkpoint(manifest)
-    revision = source_revision()
-    matchup, ports = match_setup(settings)
-    output.mkdir(parents=True, exist_ok=True)
     replay_dir = output / "replays"
-    replay_dir.mkdir(exist_ok=True)
+    replay_dir.mkdir(parents=True, exist_ok=True)
     # Slippi 3.6.4 resets its limiter after falling 8 ms behind. Allow recovery
     # from local controller and graphics stalls before discarding elapsed time.
     timing_variance = 100 if sys.platform == "darwin" else None
-    session = Session(
+    return Session(
         iso,
         dolphin_path=executable,
         replay_dir=replay_dir,
@@ -115,6 +101,39 @@ def run_match(
         gfx_backend=graphics_backend,
         timing_variance_ms=timing_variance,
     )
+
+
+def run_match(
+    settings: Settings,
+    manifest: Path,
+    output: Path,
+    canceled: Callable[[], bool],
+    on_dolphin_started: Callable[[int], None],
+    *,
+    seed: int,
+    max_frames: int = 60 * 60 * 12,
+    backend: Backend = "mps",
+    graphics_backend: DolphinGraphicsBackend = "OGL",
+    control_path: Path | None = None,
+    session: Session | None = None,
+    resume: bool = False,
+) -> MatchMetrics:
+    iso = Path(settings.iso).expanduser().resolve(strict=True)
+    if not iso.is_file() or iso.suffix.lower() not in (".iso", ".ciso", ".gcm"):
+        raise ValueError("select a Melee ISO, CISO, or GCM file")
+    kind = checkpoint_kind(manifest)
+    if settings.model != kind:
+        raise ValueError("selected model and checkpoint disagree")
+    checkpoint = verified_checkpoint(manifest)
+    revision = source_revision()
+    matchup, ports = match_setup(settings)
+    output.mkdir(parents=True, exist_ok=True)
+    replay_dir = output / "replays"
+    replay_dir.mkdir(exist_ok=True)
+    owns_session = session is None
+    if session is None:
+        session = create_session(settings, output, canceled, on_dolphin_started, graphics_backend)
+    timing_variance = 100 if sys.platform == "darwin" else None
     initial_conditioning = Conditioning(settings.lambda_value, settings.percentile)
     live = LiveConditioning(control_path, initial_conditioning)
     (output / "run.json").write_text(
@@ -157,13 +176,35 @@ def run_match(
         policy.set_conditioning(initial_conditioning)
         history = cleanup.enter_context((output / "conditioning-history.jsonl").open("w", buffering=1))
         policy.warmup()
-        cleanup.callback(session.__exit__, None, None, None)
-        session.__enter__()
-        frame = session.start_match(matchup)
+        if owns_session:
+            cleanup.callback(session.__exit__, None, None, None)
+            session.__enter__()
+        frame = session.resume_match(matchup) if resume else session.start_match(matchup)
         characters = {port: int(frame["ports"][port]["leader"]["post"]["character"]) for port in (1, 2)}
+        losses = {1: settings.player1_sd_stocks, 2: settings.player2_sd_stocks}
+        handicap = StockHandicap(
+            ports,
+            tuple(max(0, int(frame["ports"][port]["leader"]["post"]["stock"]) - losses[port]) for port in ports),
+        )
+        giving_stocks = any(losses[port] for port in ports)
         started = time.perf_counter()
         while frames < max_frames and not canceled():
             frame_started = time.perf_counter()
+            if giving_stocks:
+                forced = handicap.inputs(
+                    tuple(int(frame["ports"][port]["leader"]["post"]["stock"]) for port in ports),
+                    tuple(bool(frame["ports"][port]["leader"]["post"]["airborne"]) for port in ports),
+                )
+                if forced is not None:
+                    before = time.perf_counter()
+                    frame, playing = session.step(dict(forced))
+                    step_seconds += time.perf_counter() - before
+                    frames += 1
+                    frame_seconds.append(time.perf_counter() - frame_started)
+                    if not playing:
+                        break
+                    continue
+                giving_stocks = False
             if policy.frame % 4 == 0:
                 update = live.read()
                 if update is not None:
@@ -189,7 +230,7 @@ def run_match(
                         int(frame["id"]),
                         flat,
                         controller_to_action_vec(canonical_pre_to_action(frame["ports"][port]["leader"]["pre"])),
-                        reset=frames == 0,
+                        reset=policy.last_frame is None,
                     )
                 ]
                 for port in ports

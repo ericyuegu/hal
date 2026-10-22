@@ -18,6 +18,8 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     var migrated = try PlaySettings.load(path, catalog: catalog)
     try require(migrated.model == "o65" && migrated.percentile == 0.95 && migrated.lambda_value == 1, "settings migration failed")
     migrated.model = "pi_ref"; migrated.percentile = 0.3; migrated.lambda_value = 10
+    migrated.character = "FALCO"; migrated.player1_character = "MARTH"
+    migrated.player1_sd_stocks = 2; migrated.player2_sd_stocks = 1
     try migrated.save(path)
     try require(try PlaySettings.load(path, catalog: catalog) == migrated, "settings round trip failed")
     var invalid = try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
@@ -64,6 +66,18 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     controller.settings.lambda_value = 2; controller.settings.percentile = 0.6; try controller.persist()
     let live = try JSONSerialization.jsonObject(with: Data(contentsOf: outputs()[0].appendingPathComponent("conditioning.json"))) as! [String: Any]
     try require(live["revision"] as? Int == 1 && live["percentile"] as? Double == 0.6, "native live update failed")
+    let first = outputs()[0]
+    let workerPID = try String(contentsOf: first.appendingPathComponent("worker.pid"))
+    try "{\"version\":1,\"state\":\"waiting\",\"game\":1}".write(to: first.appendingPathComponent("session-state.json"), atomically: true, encoding: .utf8)
+    controller.poll()
+    try require(controller.waiting, "completed game did not enable selection")
+    controller.settings.player1_character = "MARTH"; controller.settings.character = "FALCO"; controller.settings.stage = "DREAMLAND"
+    controller.settings.player1_sd_stocks = 2; controller.settings.player2_sd_stocks = 1
+    controller.start()
+    let request = try JSONSerialization.jsonObject(with: Data(contentsOf: first.appendingPathComponent("next-game.json"))) as! [String: Any]
+    try require(request["player1_character"] as? String == "MARTH" && request["character"] as? String == "FALCO" && request["stage"] as? String == "DREAMLAND", "next matchup request failed")
+    try require(request["player1_sd_stocks"] as? Int == 2 && request["player2_sd_stocks"] as? Int == 1, "stock handicap request failed")
+    try require(!controller.waiting && outputs().count == 1 && (try String(contentsOf: first.appendingPathComponent("worker.pid"))) == workerPID, "next game replaced the worker")
     controller.stop(rematch: true)
     try wait { outputs().count == 2 && FileManager.default.fileExists(atPath: outputs()[1].appendingPathComponent("dolphin.pid").path) }
     controller.stop()
@@ -92,7 +106,7 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     try require(unrelated.isRunning, "idle cleanup used a stale process ID")
     try savedPID.write(to: staleFile, atomically: true, encoding: .utf8)
-    let result: [String: Any] = ["settings_migration": true, "settings_persistence": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
+    let result: [String: Any] = ["settings_migration": true, "settings_persistence": true, "separate_characters": true, "next_game_same_worker": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
     try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report)
 }
 
@@ -115,6 +129,7 @@ final class LiveExercise {
         return history.split(separator: "\n").count >= changes
     }
     func start() {
+        if controller.settings.player1_sd_stocks == 4 { phase = 10 }
         controller.start()
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             guard let owner = self else { return }; Task { @MainActor in owner.tick() }
@@ -123,6 +138,25 @@ final class LiveExercise {
     private func tick() {
         if Date() > deadline || controller.failed { phase = -1; timer?.invalidate(); NSApp.terminate(nil); return }
         do {
+            if phase >= 10 {
+                let directory = outputs().first?.appendingPathComponent("games/0002")
+                let history = directory.flatMap { try? String(contentsOf: $0.appendingPathComponent("conditioning-history.jsonl")) }
+                let changes = history?.split(separator: "\n").count ?? 0
+                if phase == 10 && controller.waiting {
+                    controller.settings.player1_character = "MARTH"; controller.settings.character = "FALCO"
+                    controller.settings.stage = "DREAMLAND"; controller.settings.player1_sd_stocks = 1
+                    controller.settings.player2_sd_stocks = 0
+                    controller.start(); phase = 11; exerciseNote("Next matchup requested after game finished")
+                } else if phase == 11 && changes > 0 {
+                    controller.settings.percentile = 0.5; controller.settings.lambda_value = 2; try controller.persist()
+                    phase = 12
+                } else if phase == 12 && changes > 1 {
+                    phase = 13; changedAt = Date()
+                } else if phase == 13 && Date().timeIntervalSince(changedAt) > 1 {
+                    timer?.invalidate(); NSApp.terminate(nil)
+                }
+                return
+            }
             if phase == 0 && playing(1) {
                 controller.settings.percentile = 0.5; controller.settings.lambda_value = 2; try controller.persist()
                 exerciseNote("First live update requested"); phase = 1
@@ -141,7 +175,7 @@ final class LiveExercise {
         } catch { controller.show(error) }
     }
     func finish() {
-        let result: [String: Any] = ["complete": phase == 6, "model": controller.settings.model,
+        let result: [String: Any] = ["complete": phase == 6 || phase == 13, "model": controller.settings.model,
                                     "running_at_exit": controller.running, "matches": outputs().map(\.path)]
         do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report) }
         catch { fputs("Native exercise report: \(error)\n", stderr) }

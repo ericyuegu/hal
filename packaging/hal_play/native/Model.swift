@@ -35,11 +35,14 @@ enum SettingsError: LocalizedError {
     var errorDescription: String? { "HAL Play settings or bundled models are invalid." }
 }
 struct PlaySettings: Codable, Equatable {
-    var version = 2
+    var version = 3
     var slippi = ""
     var iso = ""
     var mode = "play"
     var character = "FOX"
+    var player1_character = "FOX"
+    var player1_sd_stocks = 0
+    var player2_sd_stocks = 0
     var stage = "BATTLEFIELD"
     var model = "o65"
     var lambda_value = 1.0
@@ -53,14 +56,19 @@ struct PlaySettings: Codable, Equatable {
             throw SettingsError.invalid
         }
         let fields: Set<String> = ["version", "slippi", "iso", "mode", "character", "stage"]
+        let v2 = fields.union(["model", "lambda_value", "percentile"])
         if version == 1 && Set(raw.keys) == fields {
-            raw["model"] = "o65"; raw["lambda_value"] = 1.0; raw["percentile"] = 0.95; raw["version"] = 2
-        } else if version != 2 || Set(raw.keys) != fields.union(["model", "lambda_value", "percentile"]) { throw SettingsError.invalid }
+            raw["model"] = "o65"; raw["lambda_value"] = 1.0; raw["percentile"] = 0.95
+        } else if version == 2 && Set(raw.keys) == v2 {
+        } else if version != 3 || Set(raw.keys) != v2.union(["player1_character", "player1_sd_stocks", "player2_sd_stocks"]) { throw SettingsError.invalid }
+        if version < 3 { raw["player1_character"] = raw["character"]; raw["version"] = 3; raw["player1_sd_stocks"] = 0; raw["player2_sd_stocks"] = 0 }
         let settings = try JSONDecoder().decode(PlaySettings.self, from: JSONSerialization.data(withJSONObject: raw))
         guard settings.lambda_value.isFinite, (0.01...100).contains(settings.lambda_value),
               settings.percentile.isFinite, (0.1...0.999).contains(settings.percentile),
+              (0...4).contains(settings.player1_sd_stocks), (0...4).contains(settings.player2_sd_stocks),
               ["play", "watch"].contains(settings.mode),
               catalog.characters.contains(where: { $0.id == settings.character }),
+              catalog.characters.contains(where: { $0.id == settings.player1_character }),
               catalog.stages.contains(where: { $0.id == settings.stage }),
               catalog.models.contains(where: { $0.id == settings.model }) else { throw SettingsError.invalid }
         return settings
@@ -78,6 +86,9 @@ final class MatchController: ObservableObject {
     @Published var status = "Ready for your next match"
     @Published var running = false
     @Published var stopping = false
+    @Published var waiting = false
+    private var completedGame = 0
+    private var requestedGame = 0
     @Published var failed = false
     let catalog: Catalog
     let directory: URL
@@ -136,7 +147,28 @@ final class MatchController: ObservableObject {
     }
     func show(_ error: Error) { failed = true; status = error.localizedDescription }
     func start() {
-        guard process == nil, ready else { return }
+        if process != nil {
+            guard waiting, let output else { return }
+            do {
+                try persist()
+                struct Request: Encodable {
+                    let version = 1
+                    let revision: Int
+                    let character: String
+                    let player1_character: String
+                    let player1_sd_stocks: Int
+                    let player2_sd_stocks: Int
+                    let stage: String
+                }
+                let request = Request(revision: completedGame, character: settings.character,
+                                      player1_character: settings.player1_character, player1_sd_stocks: settings.player1_sd_stocks,
+                                      player2_sd_stocks: settings.player2_sd_stocks, stage: settings.stage)
+                try JSONEncoder().encode(request).write(to: output.appendingPathComponent("next-game.json"), options: .atomic)
+                requestedGame = completedGame; waiting = false; status = "Starting next game..."
+            } catch { show(error) }
+            return
+        }
+        guard ready else { return }
         do {
             try persist()
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
@@ -162,7 +194,7 @@ final class MatchController: ObservableObject {
             }
             do { try worker.run() } catch { try? handle.close(); throw error }
             self.output = output; self.log = handle; process = worker
-            running = true; stopping = false; failed = false; stoppedAt = nil
+            running = true; stopping = false; waiting = false; completedGame = 0; requestedGame = 0; failed = false; stoppedAt = nil
             status = "Preparing \(selectedPolicy.title)..."
             let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
                 guard let owner = self else { return }
@@ -173,6 +205,7 @@ final class MatchController: ObservableObject {
         } catch { show(error) }
     }
     func stop(rematch: Bool = false) {
+        if rematch && waiting { start(); return }
         restarting = rematch
         guard let worker = process else { if rematch { start() }; return }
         if stoppedAt == nil {
@@ -198,6 +231,13 @@ final class MatchController: ObservableObject {
         if worker.isRunning {
             if let stoppedAt, Date().timeIntervalSince(stoppedAt) >= 3 { forceStop(); return }
             if !stopping, let output {
+                struct State: Decodable { let version: Int; let state: String; let game: Int }
+                if let data = try? Data(contentsOf: output.appendingPathComponent("session-state.json")),
+                   let state = try? JSONDecoder().decode(State.self, from: data), state.version == 1 {
+                    completedGame = state.game
+                    waiting = state.state == "waiting" && state.game > requestedGame
+                    if waiting { status = "Game finished. Choose characters and stage, then start another."; return }
+                }
                 let replays = (try? FileManager.default.contentsOfDirectory(atPath: output.appendingPathComponent("replays").path)) ?? []
                 if replays.contains(where: { $0.hasSuffix(".slp") }) { status = settings.mode == "watch" ? "Watching bots" : "Match in progress" }
                 else if dolphinPID() != nil { status = settings.mode == "play" ? "Choose your character in Dolphin" : "Starting Dolphin..." }
@@ -206,7 +246,7 @@ final class MatchController: ObservableObject {
         }
         let code = worker.terminationStatus
         exerciseNote("Worker exited with code \(code)")
-        forceStop(); process = nil; output = nil; running = false; stopping = false
+        forceStop(); process = nil; output = nil; running = false; stopping = false; waiting = false
         try? log?.close(); log = nil; timer?.invalidate(); timer = nil
         failed = code != 0 && stoppedAt == nil
         status = failed ? "The match stopped. Open logs for details." : "Ready for another match"

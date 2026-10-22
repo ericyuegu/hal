@@ -811,6 +811,20 @@ class Session:
 
         return self._navigate_to_live()
 
+    def resume_match(self, matchup: Matchup) -> dict:
+        """Navigate another matchup using the connected Dolphin and controllers."""
+        if self._console is None or self._matchup is None:
+            raise RuntimeError("a connected match is required before resuming")
+        previous = {(p.port, p.controller_type) for p in self._matchup.players}
+        if {(p.port, p.controller_type) for p in matchup.players} != previous:
+            raise ValueError("controller configuration cannot change within a session")
+        self._matchup = matchup
+        self._stage_select_steps = 0
+        for port, controller in self._controllers.items():
+            controller.release_all()
+            self._menu_helpers[port] = melee.MenuHelper()
+        return self._navigate_to_live()
+
     def _instrument_controller_flush(self, port: int, controller: melee.Controller) -> None:
         """Deliver the latency callback at the real Dolphin pipe boundary."""
         original_flush = controller.flush

@@ -51,14 +51,24 @@ class Settings:
     model: Model = "o65"
     lambda_value: float = 1.0
     percentile: float = 0.95
+    player1_character: str = "FOX"
+    player1_sd_stocks: int = 0
+    player2_sd_stocks: int = 0
 
     def __post_init__(self) -> None:
         Conditioning(self.lambda_value, self.percentile)
+        if any(type(n) is not int or not 0 <= n <= 4 for n in (self.player1_sd_stocks, self.player2_sd_stocks)):
+            raise ValueError("starting stock losses must be integers in [0, 4]")
         if self.model not in ("o65", "pi_ref"):
             raise ValueError("unsupported model selection")
         if not isinstance(self.slippi, str) or not isinstance(self.iso, str):
             raise ValueError("Slippi and ISO paths must be strings")
-        if self.mode not in ("play", "watch") or self.character not in CHARACTERS or self.stage not in STAGES:
+        if (
+            self.mode not in ("play", "watch")
+            or self.character not in CHARACTERS
+            or self.player1_character not in CHARACTERS
+            or self.stage not in STAGES
+        ):
             raise ValueError("unsupported match selection")
 
 
@@ -69,7 +79,7 @@ def application_directory() -> Path:
 def save_settings(path: Path, settings: Settings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".partial")
-    temporary.write_text(json.dumps({"version": 2, **asdict(settings)}, indent=2) + "\n")
+    temporary.write_text(json.dumps({"version": 3, **asdict(settings)}, indent=2) + "\n")
     temporary.replace(path)
 
 
@@ -81,12 +91,15 @@ def load_settings(path: Path) -> Settings:
     if not isinstance(data, dict) or type(data.get("version")) is not int:
         raise ValueError("unsupported HAL Play settings fields")
     version = data["version"]
-    if (version == 1 and set(data) != fields) or (
-        version == 2 and set(data) != fields | {"model", "lambda_value", "percentile"}
-    ):
-        raise ValueError("unsupported HAL Play settings fields")
-    if version not in (1, 2):
+    expected = fields
+    if version >= 2:
+        expected |= {"model", "lambda_value", "percentile"}
+    if version >= 3:
+        expected |= {"player1_character", "player1_sd_stocks", "player2_sd_stocks"}
+    if version not in (1, 2, 3):
         raise ValueError("unsupported HAL Play settings version")
+    if set(data) != expected:
+        raise ValueError("unsupported HAL Play settings fields")
     return Settings(
         data["slippi"],
         data["iso"],
@@ -96,4 +109,7 @@ def load_settings(path: Path) -> Settings:
         data.get("model", "o65"),
         data.get("lambda_value", 1.0),
         data.get("percentile", 0.95),
+        data.get("player1_character", data["character"]),
+        data.get("player1_sd_stocks", 0),
+        data.get("player2_sd_stocks", 0),
     )
