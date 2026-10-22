@@ -5,7 +5,7 @@ let directory = URL(fileURLWithPath: CommandLine.arguments[1])
 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 let image = NSImage(size: NSSize(width: 1024, height: 1024))
 image.lockFocus()
-NSColor(calibratedRed: 1, green: 0.40, blue: 0.30, alpha: 1).setFill()
+NSColor(calibratedRed: 14/255, green: 110/255, blue: 99/255, alpha: 1).setFill()
 NSBezierPath(roundedRect: NSRect(x: 70, y: 70, width: 884, height: 884), xRadius: 200, yRadius: 200).fill()
 let base = NSFont.systemFont(ofSize: 640, weight: .black)
 let descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor

@@ -140,6 +140,7 @@ struct FileRow: View {
 }
 struct PercentileField: View {
     @Binding var value: Double
+    var resetToken = 0
     @State private var text = ""
     @State private var invalid = false
     @FocusState private var editing: Bool
@@ -158,14 +159,17 @@ struct PercentileField: View {
             .onSubmit { commit() }
             .onChange(of: editing) { focused in if !focused { commit() } }
             .onChange(of: value) { next in
-                if !editing { text = String(format: "%.6g", next); invalid = false }
+                if (try? parsePercentile(text)) != next { text = String(format: "%.6g", next) }
+                invalid = false
             }
+            .onChange(of: resetToken) { _ in text = String(format: "%.6g", value); invalid = false }
             .onExitCommand { text = String(format: "%.6g", value); invalid = false; editing = false }
     }
 }
 struct PlayWindow: View {
     @ObservedObject var controller: MatchController
     @State private var advanced = false
+    @State private var resetToken = 0
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             HStack(spacing: 14) {
@@ -234,7 +238,7 @@ struct PlayWindow: View {
                                 Text("u").font(.system(size: 12, weight: .semibold))
                                 Text("Return percentile").font(.system(size: 11)).foregroundColor(muted)
                                 Spacer()
-                                PercentileField(value: $controller.settings.percentile)
+                                PercentileField(value: $controller.settings.percentile, resetToken: resetToken)
                             }
                             Slider(value: $controller.settings.percentile, in: 0.1...0.999, step: 0.001).tint(accent)
                                 .accessibilityLabel("Return percentile u")
@@ -257,7 +261,7 @@ struct PlayWindow: View {
                             Text(controller.settings.model != "o65" ? "Lambda is available with O65." : "Adjust while the match runs.")
                                 .font(.system(size: 10)).foregroundColor(muted)
                             Spacer()
-                            Button("Reset") { controller.settings.percentile = 0.95; controller.settings.lambda_value = 1.0 }
+                            Button("Reset") { controller.settings.percentile = 0.95; controller.settings.lambda_value = 1.0; resetToken += 1 }
                                 .buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundColor(muted)
                         }
                     }
