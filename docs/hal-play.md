@@ -12,7 +12,7 @@ Use Start, Stop, Rematch to control matches. The app saves selections between la
 
 Adjust `u` during play, from 0.1 to 0.999. Adjust lambda with O65, from 0.01 to 100 on a logarithmic slider. The original `pi_ref` has zero weights for lambda conditioning, so its lambda slider is disabled. Reset restores u 0.95, lambda 1.
 
-The window writes slider changes atomically. At the next planning boundary, the worker reads the newest request and uses it for newly planned actions. Existing histories and queued actions remain in place. Each applied change records its revision, decision index, observed frame, elapsed time in `conditioning-history.jsonl`. The action delay remains eight frames, with four frames planned at a time. Both bots use the requested conditioning values, separate histories, independent sampling.
+The window writes slider changes atomically. At the next planning boundary, the worker reads the newest request and uses it for newly planned actions. Existing histories and queued actions remain in place. Before inference starts, `run.json` records the source, model identity, seed, configuration, environment. Each applied change records its revision, decision index, observed frame, elapsed time in `conditioning-history.jsonl`, including matches stopped before completion. The action delay remains eight frames, with four frames planned at a time. Both bots use the requested conditioning values, separate histories, independent sampling.
 
 ## Models and runtime
 

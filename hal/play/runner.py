@@ -1,6 +1,7 @@
 """Run the bundled actor in a cancellable local Dolphin match."""
 
 import json
+import platform
 import sys
 import time
 from collections.abc import Callable
@@ -116,6 +117,37 @@ def run_match(
     )
     initial_conditioning = Conditioning(settings.lambda_value, settings.percentile)
     live = LiveConditioning(control_path, initial_conditioning)
+    (output / "run.json").write_text(
+        json.dumps(
+            {
+                "format": "hal.play.run.v1",
+                "source_revision": revision,
+                "started_at_unix": time.time(),
+                "model_kind": kind,
+                "actor_sha256": checkpoint.checkpoint_sha256,
+                "policy_sha256": checkpoint.policy_sha256,
+                "provenance": checkpoint.provenance,
+                "settings": asdict(settings),
+                "seed": seed,
+                "backend": backend,
+                "graphics_backend": graphics_backend,
+                "delay": 8,
+                "replan": 4,
+                "player_id": 0,
+                "decoder_precision": checkpoint.model.decoder_precision,
+                "conditioning_history": "conditioning-history.jsonl",
+                "environment": {
+                    "python": sys.version.split()[0],
+                    "torch": torch.__version__,
+                    "numpy": np.__version__,
+                    "platform": sys.platform,
+                    "machine": platform.machine(),
+                },
+            },
+            indent=2,
+        )
+        + "\n"
+    )
     frames, policy_seconds, step_seconds = 0, 0.0, 0.0
     frame_seconds: list[float] = []
     with torch.inference_mode(), ExitStack() as cleanup:
