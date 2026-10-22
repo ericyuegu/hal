@@ -1,0 +1,44 @@
+"""Run a local O65 match using the desktop match runner."""
+
+import argparse
+import signal
+import threading
+from pathlib import Path
+
+from hal.play.runner import run_match
+from hal.play.settings import CHARACTERS
+from hal.play.settings import STAGES
+from hal.play.settings import Settings
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("manifest", type=Path)
+    parser.add_argument("--slippi", type=Path, required=True)
+    parser.add_argument("--iso", type=Path, required=True)
+    parser.add_argument("--mode", choices=("play", "watch"), default="play")
+    parser.add_argument("--character", choices=CHARACTERS, default="FOX")
+    parser.add_argument("--stage", choices=STAGES, default="BATTLEFIELD")
+    parser.add_argument("--output", type=Path, default=Path("runs/hal-play"))
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--backend", choices=("cpu", "mps"), default="mps")
+    args = parser.parse_args()
+    canceled = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda _sig, _frame: canceled.set())
+    settings = Settings(str(args.slippi), str(args.iso), args.mode, args.character, args.stage)
+    print(
+        run_match(
+            settings,
+            args.manifest,
+            args.output,
+            canceled.is_set,
+            lambda _pid: None,
+            seed=args.seed,
+            backend=args.backend,
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

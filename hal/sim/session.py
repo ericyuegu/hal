@@ -137,7 +137,7 @@ def _spawn_parent_bound(command: object, *args: Any, **kwargs: Any) -> subproces
         raise ValueError("the parent-bound process command must not be empty")
     if _PARENT_BOUND_DOLPHIN_BATCH:
         dolphin.insert(1, "-b")
-    wrapped = [sys.executable, "-m", "hal.sim.pdeathsig_exec", *dolphin]
+    wrapped = [sys.executable, "-m", "hal.sim.pdeathsig_exec", *dolphin] if sys.platform == "linux" else dolphin
     if kwargs.get("start_new_session", True) is not True:
         raise ValueError("parent-bound Dolphin processes require a new session")
     kwargs["start_new_session"] = True
@@ -570,6 +570,7 @@ class Session:
         canceled: Callable[[], bool] | None = None,
         on_dolphin_started: Callable[[int], None] | None = None,
         stream_output: bool = False,
+        fullscreen: bool = True,
     ) -> None:
         self.iso_path = str(iso_path)
         self.dolphin_path = str(dolphin_path)
@@ -645,6 +646,9 @@ class Session:
         self.canceled = canceled
         self.on_dolphin_started = on_dolphin_started
         self.stream_output = stream_output
+        if type(fullscreen) is not bool:
+            raise TypeError("Dolphin fullscreen flag must be a boolean")
+        self.fullscreen = fullscreen
         self._console: melee.Console | None = None
         self._controllers: dict[int, melee.Controller] = {}
         self._pending_flush_ports: set[int] = set()
@@ -684,6 +688,7 @@ class Session:
             # set, a finished match restarts directly into a new one on a random legal
             # stage, so the eval driver navigates the stage-select menu only once per boot.
             instant_match_restart=self.instant_match_restart,
+            fullscreen=self.fullscreen,
         )
         if self.gfx_backend is not None:
             console_options["gfx_backend"] = self.gfx_backend

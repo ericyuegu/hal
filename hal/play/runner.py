@@ -1,0 +1,188 @@
+"""Run the bundled actor in a cancellable local Dolphin match."""
+
+import json
+import time
+from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import asdict
+from dataclasses import dataclass
+from pathlib import Path
+from typing import cast
+
+import melee
+import numpy as np
+import torch
+
+from hal.controller import ControllerInputs
+from hal.controller import action_vec_to_controller
+from hal.controller import controller_to_action_vec
+from hal.eval.observations import flatten_live_frame
+from hal.play.build_info import source_revision
+from hal.play.checkpoint import verified_checkpoint
+from hal.play.inference import Backend
+from hal.play.inference import LocalPolicy
+from hal.play.settings import Settings
+from hal.play.slippi import local_dolphin_version
+from hal.play.slippi import resolve_slippi
+from hal.sim.inputs import canonical_pre_to_action
+from hal.sim.rollout import ObservationRow
+from hal.sim.rollout import Slot
+from hal.sim.session import DolphinGraphicsBackend
+from hal.sim.session import Matchup
+from hal.sim.session import PlayerSetup
+from hal.sim.session import Session
+
+
+@dataclass(frozen=True, slots=True)
+class MatchMetrics:
+    frames: int
+    wall_seconds: float
+    fps: float
+    policy_seconds: float
+    step_seconds: float
+    update: int
+    actor_sha256: str
+    mode: str
+    backend: str
+    frame_ms_p95: float
+    frame_ms_p99: float
+    minimum_60_frame_fps: float
+    graphics_backend: str
+
+
+def match_setup(settings: Settings) -> tuple[Matchup, tuple[int, ...]]:
+    character = melee.Character[settings.character]
+    first = (
+        PlayerSetup(1, character, controller_type=melee.ControllerType.GCN_ADAPTER)
+        if settings.mode == "play"
+        else PlayerSetup(1, character)
+    )
+    return Matchup(melee.Stage[settings.stage], (first, PlayerSetup(2, character))), (
+        2,
+    ) if settings.mode == "play" else (1, 2)
+
+
+def run_match(
+    settings: Settings,
+    manifest: Path,
+    output: Path,
+    canceled: Callable[[], bool],
+    on_dolphin_started: Callable[[int], None],
+    *,
+    seed: int,
+    max_frames: int = 60 * 60 * 12,
+    backend: Backend = "mps",
+    graphics_backend: DolphinGraphicsBackend = "OGL",
+) -> MatchMetrics:
+    executable = resolve_slippi(Path(settings.slippi))
+    version = local_dolphin_version(executable)
+    iso = Path(settings.iso).expanduser().resolve(strict=True)
+    if not iso.is_file() or iso.suffix.lower() not in (".iso", ".ciso", ".gcm"):
+        raise ValueError("select a Melee ISO, CISO, or GCM file")
+    checkpoint = verified_checkpoint(manifest)
+    revision = source_revision()
+    matchup, ports = match_setup(settings)
+    output.mkdir(parents=True, exist_ok=True)
+    replay_dir = output / "replays"
+    replay_dir.mkdir(exist_ok=True)
+    session = Session(
+        iso,
+        dolphin_path=executable,
+        replay_dir=replay_dir,
+        blocking_input=True,
+        polling_mode=True,
+        step_timeout_seconds=600,
+        start_timeout_seconds=600,
+        emulation_speed=1.0,
+        dolphin_version=version,
+        dolphin_batch=True,
+        canceled=canceled,
+        on_dolphin_started=on_dolphin_started,
+        fullscreen=False,
+        internal_resolution_scale=2,
+        gfx_backend=graphics_backend,
+    )
+    frames, policy_seconds, step_seconds = 0, 0.0, 0.0
+    frame_seconds: list[float] = []
+    with torch.inference_mode(), ExitStack() as cleanup:
+        torch.set_num_threads(1)
+        policy = LocalPolicy(checkpoint, ports, seed=seed, backend=backend)
+        cleanup.callback(policy.close)
+        policy.warmup()
+        cleanup.callback(session.__exit__, None, None, None)
+        session.__enter__()
+        frame = session.start_match(matchup)
+        characters = {port: int(frame["ports"][port]["leader"]["post"]["character"]) for port in (1, 2)}
+        started = time.perf_counter()
+        while frames < max_frames and not canceled():
+            frame_started = time.perf_counter()
+            before = time.perf_counter()
+            flat = flatten_live_frame(frame, characters)
+            rows = {
+                Slot(0, port): [
+                    ObservationRow(
+                        int(frame["id"]),
+                        flat,
+                        controller_to_action_vec(canonical_pre_to_action(frame["ports"][port]["leader"]["pre"])),
+                        reset=frames == 0,
+                    )
+                ]
+                for port in ports
+            }
+            actions = policy.due_actions()
+            inputs: dict[int, ControllerInputs] = {
+                port: action_vec_to_controller(actions[Slot(0, port)][0]) for port in ports
+            }
+            policy_seconds += time.perf_counter() - before
+            policy_before = policy_seconds
+
+            def infer_after_flush(frame_rows: dict[Slot, list[ObservationRow]] = rows) -> None:
+                nonlocal policy_seconds
+                inference_started = time.perf_counter()
+                policy.plan_rows(frame_rows)
+                policy_seconds += time.perf_counter() - inference_started
+
+            before = time.perf_counter()
+            frame, playing = session.step(inputs, on_inputs_flushed=infer_after_flush)
+            step_seconds += time.perf_counter() - before - (policy_seconds - policy_before)
+            frames += 1
+            frame_seconds.append(time.perf_counter() - frame_started)
+            if not playing:
+                break
+        elapsed = time.perf_counter() - started
+    metrics = MatchMetrics(
+        frames,
+        elapsed,
+        frames / elapsed,
+        policy_seconds,
+        step_seconds,
+        cast(int, checkpoint.provenance["update"]),
+        checkpoint.checkpoint_sha256,
+        settings.mode,
+        backend,
+        float(np.quantile(frame_seconds, 0.95) * 1000) if frame_seconds else 0.0,
+        float(np.quantile(frame_seconds, 0.99) * 1000) if frame_seconds else 0.0,
+        float(60 / np.convolve(frame_seconds, np.ones(60), mode="valid").max()) if len(frame_seconds) >= 60 else 0.0,
+        graphics_backend,
+    )
+    np.save(output / "frame_seconds.npy", np.asarray(frame_seconds, dtype=np.float64))
+    (output / "metrics.json").write_text(
+        json.dumps(
+            {
+                **asdict(metrics),
+                "seed": seed,
+                "settings": asdict(settings),
+                "delay": 8,
+                "replan": 4,
+                "lambda": 1.0,
+                "percentile": 0.95,
+                "player_id": 0,
+                "decoder_precision": checkpoint.model.decoder_precision,
+                "source_revision": revision,
+                "format": "hal.play.match.v1",
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    return metrics

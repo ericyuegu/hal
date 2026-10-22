@@ -246,6 +246,7 @@ def test_step_reports_latency_only_after_controller_pipe_flush(monkeypatch: pyte
 
 
 def test_parent_bound_spawn_uses_exec_wrapper_without_preexec(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_module.sys, "platform", "linux")
     calls: list[tuple[list[str], tuple[object, ...], dict[str, object]]] = []
     sentinel = object()
 
@@ -269,6 +270,7 @@ def test_parent_bound_spawn_uses_exec_wrapper_without_preexec(monkeypatch: pytes
 
 
 def test_parent_bound_spawn_adds_dolphin_batch_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_module.sys, "platform", "linux")
     commands: list[list[str]] = []
 
     def popen(command: list[str], *_args: object, **_kwargs: object) -> object:
@@ -456,3 +458,17 @@ def test_slippstream_shutdown_rejects_untested_libmelee(monkeypatch: pytest.Monk
         with pytest.raises(RuntimeError, match="untested libmelee"):
             session_module._stop_slippstream(client)
     session_module._stop_slippstream(client)
+
+
+def test_session_can_launch_windowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    kwargs: dict[str, object] = {}
+
+    class Console:
+        def __init__(self, **values: object) -> None:
+            kwargs.update(values)
+
+    monkeypatch.setattr(session_module.melee, "Console", Console)
+    monkeypatch.setattr(session_module.atexit, "register", lambda _callback: None)
+    session = Session(iso_path="unused.iso", dolphin_path="unused", fullscreen=False)
+    session._boot()
+    assert kwargs["fullscreen"] is False
