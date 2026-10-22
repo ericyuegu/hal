@@ -19,7 +19,10 @@ from hal.controller import action_vec_to_controller
 from hal.controller import controller_to_action_vec
 from hal.eval.observations import flatten_live_frame
 from hal.play.build_info import source_revision
+from hal.play.checkpoint import checkpoint_kind
 from hal.play.checkpoint import verified_checkpoint
+from hal.play.conditioning import Conditioning
+from hal.play.conditioning import LiveConditioning
 from hal.play.inference import Backend
 from hal.play.inference import LocalPolicy
 from hal.play.settings import Settings
@@ -74,12 +77,16 @@ def run_match(
     max_frames: int = 60 * 60 * 12,
     backend: Backend = "mps",
     graphics_backend: DolphinGraphicsBackend = "OGL",
+    control_path: Path | None = None,
 ) -> MatchMetrics:
     executable = resolve_slippi(Path(settings.slippi))
     version = local_dolphin_version(executable)
     iso = Path(settings.iso).expanduser().resolve(strict=True)
     if not iso.is_file() or iso.suffix.lower() not in (".iso", ".ciso", ".gcm"):
         raise ValueError("select a Melee ISO, CISO, or GCM file")
+    kind = checkpoint_kind(manifest)
+    if settings.model != kind:
+        raise ValueError("selected model and checkpoint disagree")
     checkpoint = verified_checkpoint(manifest)
     revision = source_revision()
     matchup, ports = match_setup(settings)
@@ -107,12 +114,16 @@ def run_match(
         gfx_backend=graphics_backend,
         timing_variance_ms=timing_variance,
     )
+    initial_conditioning = Conditioning(settings.lambda_value, settings.percentile)
+    live = LiveConditioning(control_path, initial_conditioning)
     frames, policy_seconds, step_seconds = 0, 0.0, 0.0
     frame_seconds: list[float] = []
     with torch.inference_mode(), ExitStack() as cleanup:
         torch.set_num_threads(1)
         policy = LocalPolicy(checkpoint, ports, seed=seed, backend=backend)
         cleanup.callback(policy.close)
+        policy.set_conditioning(initial_conditioning)
+        history = cleanup.enter_context((output / "conditioning-history.jsonl").open("w", buffering=1))
         policy.warmup()
         cleanup.callback(session.__exit__, None, None, None)
         session.__enter__()
@@ -121,6 +132,23 @@ def run_match(
         started = time.perf_counter()
         while frames < max_frames and not canceled():
             frame_started = time.perf_counter()
+            if policy.frame % 4 == 0:
+                update = live.read()
+                if update is not None:
+                    policy.set_conditioning(update.values)
+                    history.write(
+                        json.dumps(
+                            {
+                                "format": "hal.play.conditioning-change.v1",
+                                "revision": update.revision,
+                                "decision_index": policy.frame,
+                                "observation_frame": int(frame["id"]),
+                                "elapsed_seconds": time.perf_counter() - started,
+                                **asdict(update.values),
+                            }
+                        )
+                        + "\n"
+                    )
             before = time.perf_counter()
             flat = flatten_live_frame(frame, characters)
             rows = {
@@ -179,10 +207,13 @@ def run_match(
                 "settings": asdict(settings),
                 "delay": 8,
                 "replan": 4,
-                "lambda": 1.0,
-                "percentile": 0.95,
+                "lambda": initial_conditioning.lambda_value,
+                "percentile": initial_conditioning.percentile,
+                "final_conditioning": asdict(policy.conditioning),
+                "conditioning_history": "conditioning-history.jsonl",
                 "player_id": 0,
                 "decoder_precision": checkpoint.model.decoder_precision,
+                "model_kind": kind,
                 "source_revision": revision,
                 "timing_variance_ms": timing_variance,
                 "format": "hal.play.match.v1",

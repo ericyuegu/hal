@@ -1,0 +1,69 @@
+"""Describe the bundled models and menu selections for the native window."""
+
+import json
+from dataclasses import asdict
+from dataclasses import dataclass
+from pathlib import Path
+
+from hal.eval.self_play_checkpoint import read_training_manifest
+from hal.play.checkpoint import verified_checkpoint
+from hal.play.settings import CHARACTERS
+from hal.play.settings import STAGES
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    id: str
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
+class ModelOption:
+    id: str
+    title: str
+    detail: str
+    manifest: str
+
+
+@dataclass(frozen=True, slots=True)
+class Catalog:
+    version: int
+    models: tuple[ModelOption, ...]
+    characters: tuple[Choice, ...]
+    stages: tuple[Choice, ...]
+
+
+_NAMES = {
+    "CPTFALCON": "Captain Falcon",
+    "POPO": "Ice Climbers",
+    "DOC": "Dr. Mario",
+    "YLINK": "Young Link",
+    "DK": "Donkey Kong",
+    "GAMEANDWATCH": "Mr. Game & Watch",
+    "JIGGLYPUFF": "Jigglypuff",
+    "MEWTWO": "Mewtwo",
+    "YOSHIS_STORY": "Yoshi's Story",
+}
+
+
+def write_catalog(root: Path) -> Path:
+    manifests = list((root / "checkpoint").glob("update-*.json"))
+    if len(manifests) != 1:
+        raise ValueError("stage a single O65 checkpoint pair")
+    trained = manifests[0]
+    metadata = read_training_manifest(trained)
+    verified_checkpoint(trained)
+    reference = root / "reference/reference.json"
+    verified_checkpoint(reference)
+    catalog = Catalog(
+        1,
+        (
+            ModelOption("pi_ref", "pi_ref", "Original pretrained policy", "reference/reference.json"),
+            ModelOption("o65", "O65", f"Self-play, update {metadata['update']:,}", f"checkpoint/{trained.name}"),
+        ),
+        tuple(Choice(name, _NAMES.get(name, name.replace("_", " ").title())) for name in CHARACTERS),
+        tuple(Choice(name, _NAMES.get(name, name.replace("_", " ").title())) for name in STAGES),
+    )
+    target = root / "models.json"
+    target.write_text(json.dumps(asdict(catalog), indent=2) + "\n")
+    return target

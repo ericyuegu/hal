@@ -1,5 +1,6 @@
 """Retrieve a published manifest and its actor before validating the pair."""
 
+import json
 import re
 import tempfile
 from collections.abc import Callable
@@ -11,13 +12,27 @@ from hal.eval.self_play_checkpoint import EvaluationCheckpoint
 from hal.eval.self_play_checkpoint import evaluation_actor_path
 from hal.eval.self_play_checkpoint import load_evaluation_checkpoint
 from hal.eval.self_play_checkpoint import read_training_manifest
+from hal.play.settings import Model
 
 SOURCE_SHA = "7965557b273b255e5fe07b6ec889ec36d8132782"
 VOLUME = "hal-o65-profile"
 DIRECTORY = "o65-fixed-resume/pilot/train/checkpoints"
 
 
+def checkpoint_kind(manifest: Path) -> Model:
+    metadata = json.loads(manifest.read_text())
+    if isinstance(metadata, dict) and metadata.get("format") == "hal.play.reference.v1":
+        return "pi_ref"
+    read_training_manifest(manifest)
+    return "o65"
+
+
 def verified_checkpoint(manifest: Path) -> EvaluationCheckpoint:
+    metadata = json.loads(manifest.read_text())
+    if isinstance(metadata, dict) and metadata.get("format") == "hal.play.reference.v1":
+        from hal.play.reference import load_reference
+
+        return load_reference(manifest)
     metadata = read_training_manifest(manifest)
     if manifest.name != f"update-{metadata['update']:08d}.json":
         raise ValueError("checkpoint filename and update disagree")

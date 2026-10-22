@@ -1,6 +1,7 @@
 """Batch a local match while decoding delayed actions on a CPU worker."""
 
 import copy
+import math
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -11,6 +12,7 @@ from typing import cast
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import Tensor
 from torch import nn
 
@@ -21,10 +23,11 @@ from hal.inference.column_context import PackedColumnContextBuilder
 from hal.inference.decision_decoder import DecisionDecoder
 from hal.inference.kv_cache import KVCache
 from hal.inference.kv_cache import forward_tokens_with_kv_cache
+from hal.models.action_sequence import RETURN_SCALE
 from hal.models.action_sequence import ReturnConditioner
 from hal.models.attention import KVMemory
-from hal.models.conditioning import ConditioningRanges
 from hal.models.self_play import SelfPlayTransformer
+from hal.play.conditioning import Conditioning
 from hal.representation.observations import project_observation_columns
 from hal.sim.native import OBSERVATION_FIELDS
 from hal.sim.rollout import ObservationRow
@@ -35,45 +38,51 @@ Backend = Literal["cpu", "mps"]
 Append = Callable[[Tensor, tuple[Tensor, ...], Tensor, Tensor, Tensor], Tensor]
 
 
-Decode = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], Tensor]
+Decode = Callable[[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor], Tensor]
 
 
-class FixedConditioner(ReturnConditioner):
-    def __init__(self, ranges: ConditioningRanges, values: tuple[Tensor, ...]) -> None:
+class DynamicConditioner(ReturnConditioner):
+    # PyTorch 2.11 tracing rejects Tensor & bool in ReturnConditioner. Keep the
+    # enabled branch explicit until that trace passes the conditioner parity test.
+    def __init__(self, source: ReturnConditioner) -> None:
         nn.Module.__init__(self)
-        self.ranges = ranges
-        self.modulations = nn.ParameterList(nn.Parameter(value, requires_grad=False) for value in values)
+        if source.omitted or not source.enabled or source.ranges is None:
+            raise ValueError("local decoding requires the widened return conditioner")
+        self.enabled = source.enabled
+        self.omitted = source.omitted
+        self.embedding = source.embedding
+        self.projections = source.projections
+        self.width = source.width
+        self.ranges = source.ranges
 
     def forward(
         self, return_value: Tensor, condition_present: Tensor, policy_condition: Tensor | None = None
     ) -> tuple[Tensor, ...]:
-        return tuple(self.modulations)
+        if policy_condition is None:
+            raise ValueError("local decoding requires normalized conditioning")
+        safe = torch.where(condition_present, return_value, 0.0)
+        inputs = torch.cat(((safe / RETURN_SCALE)[..., None], policy_condition[..., :3]), dim=-1)
+        embedded = F.silu(self.embedding(inputs))
+        return tuple(
+            torch.where(
+                condition_present[..., None, None],
+                projection(embedded).reshape(*return_value.shape, 4, self.width),
+                0.0,
+            ).float()
+            for projection in self.projections
+        )
 
 
 class LocalDecoder(nn.Module):
     delay: Tensor
     replan: Tensor
-    log_lambda: Tensor
 
     def __init__(self, source: SelfPlayTransformer, batch: int) -> None:
         super().__init__()
         self.model = copy.deepcopy(source)
+        self.model.temporal.return_conditioner = DynamicConditioner(self.model.temporal.return_conditioner)
         self.register_buffer("delay", torch.full((batch,), 8, dtype=torch.long))
         self.register_buffer("replan", torch.full((batch,), 4, dtype=torch.long))
-        self.register_buffer("log_lambda", torch.zeros(batch))
-        condition = self.model.ranges.normalize(self.log_lambda, self.delay, self.replan)
-        with (
-            torch.inference_mode(),
-            torch.autocast(
-                "cpu", dtype=torch.bfloat16, enabled=source.decoder_precision == "bf16", cache_enabled=False
-            ),
-        ):
-            modulation = self.model.temporal.return_conditioner(
-                condition[..., 3] * 120.0, torch.ones(batch, dtype=torch.bool), condition
-            )
-        if modulation is None:
-            raise ValueError("O65 local decoding requires return conditioning")
-        self.model.temporal.return_conditioner = FixedConditioner(self.model.ranges, modulation)
         self.decoder = DecisionDecoder(self.model, ((8, 4),), compiled=False)
 
     def forward(
@@ -85,16 +94,19 @@ class LocalDecoder(nn.Module):
         history: Tensor,
         positions: Tensor,
         query_position: Tensor,
+        log_lambda: Tensor,
+        percentile: Tensor,
     ) -> Tensor:
         output = self.decoder(
             hidden,
             observed,
             queue,
-            self.log_lambda,
+            log_lambda,
             self.delay,
             self.replan,
             uniforms,
             sampled_offsets=4,
+            percentile=percentile,
             history=KVMemory(history, positions, query_position, self.model.cfg.L_ctx),
             validate=False,
         )
@@ -149,6 +161,8 @@ class LocalPolicy:
         self.delay = torch.full((self.batch,), 8, dtype=torch.long)
         self.replan = torch.full((self.batch,), 4, dtype=torch.long)
         self.log_lambda = torch.zeros(self.batch)
+        self.percentile = torch.full((self.batch,), 0.95)
+        self.conditioning = Conditioning()
         decoder = LocalDecoder(self.model, self.batch).eval()
         sample_cache = KVCache(self.model, 4, torch.device("cpu"), batch_size=self.batch)
         sample_positions = sample_cache.positions.clone()
@@ -164,6 +178,8 @@ class LocalPolicy:
                     sample_cache.history,
                     sample_positions,
                     torch.zeros(self.batch, dtype=torch.long),
+                    self.log_lambda,
+                    self.percentile,
                 ),
                 check_trace=False,
             )
@@ -235,8 +251,18 @@ class LocalPolicy:
                         memory.window,
                     ),
                     torch.full((4, 4, self.batch), 0.5),
+                    self.log_lambda,
+                    self.percentile,
                 )
         self.cache.reset()
+
+    def set_conditioning(self, values: Conditioning) -> None:
+        low, high = self.model.ranges.log_lambda
+        if not low <= math.log(values.lambda_value) <= high:
+            raise ValueError("lambda is outside the selected model's conditioning range")
+        self.conditioning = values
+        self.log_lambda.fill_(math.log(values.lambda_value))
+        self.percentile.fill_(values.percentile)
 
     def _accept(self, *, wait: bool) -> None:
         if self.pending is None or (not wait and not self.pending.done()):
@@ -252,10 +278,25 @@ class LocalPolicy:
 
     @torch.inference_mode()
     def _decode(
-        self, hidden: Tensor, observed: Tensor, queue: Tensor, memory: KVMemory, uniforms: Tensor
+        self,
+        hidden: Tensor,
+        observed: Tensor,
+        queue: Tensor,
+        memory: KVMemory,
+        uniforms: Tensor,
+        log_lambda: Tensor,
+        percentile: Tensor,
     ) -> np.ndarray:
         return self.decode(
-            hidden, observed, queue, uniforms, memory.kv, memory.positions, memory.query_position
+            hidden,
+            observed,
+            queue,
+            uniforms,
+            memory.kv,
+            memory.positions,
+            memory.query_position,
+            log_lambda,
+            percentile,
         ).numpy()
 
     @torch.inference_mode()
@@ -327,6 +368,8 @@ class LocalPolicy:
                 self.model.codec.quantize(torch.from_numpy(prefix.copy())),
                 cpu_memory,
                 torch.from_numpy(uniforms),
+                self.log_lambda.clone(),
+                self.percentile.clone(),
             )
         due = self.queue[:, self.frame % 16].copy()
         self.queue[:, self.frame % 16] = 0

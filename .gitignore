@@ -285,3 +285,6 @@ fabric.properties
 
 # Stage verified desktop checkpoint inputs outside Git.
 /hal/play/checkpoint/
+
+/hal/play/reference/
+/hal/play/models.json

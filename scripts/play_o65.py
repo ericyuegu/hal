@@ -5,6 +5,7 @@ import signal
 import threading
 from pathlib import Path
 
+from hal.play.checkpoint import checkpoint_kind
 from hal.play.runner import run_match
 from hal.play.settings import CHARACTERS
 from hal.play.settings import STAGES
@@ -22,11 +23,23 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("runs/hal-play"))
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--backend", choices=("cpu", "mps"), default="mps")
+    parser.add_argument("--lambda-value", type=float, default=1.0)
+    parser.add_argument("--u", type=float, default=0.95)
+    parser.add_argument("--control-file", type=Path)
     args = parser.parse_args()
     canceled = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda _sig, _frame: canceled.set())
-    settings = Settings(str(args.slippi), str(args.iso), args.mode, args.character, args.stage)
+    settings = Settings(
+        str(args.slippi),
+        str(args.iso),
+        args.mode,
+        args.character,
+        args.stage,
+        model=checkpoint_kind(args.manifest),
+        lambda_value=args.lambda_value,
+        percentile=args.u,
+    )
     print(
         run_match(
             settings,
@@ -36,6 +49,7 @@ def main() -> None:
             lambda _pid: None,
             seed=args.seed,
             backend=args.backend,
+            control_path=args.control_file,
         )
     )
 

@@ -1,0 +1,133 @@
+import AppKit
+import Foundation
+
+struct CheckFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+func require(_ condition: Bool, _ message: String) throws { if !condition { throw CheckFailure(message: message) } }
+
+@MainActor
+func nativeSelfCheck(resources: URL, report: URL) throws {
+    let root = report.deletingLastPathComponent().appendingPathComponent("native-check-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let catalog = try Catalog.load(resources)
+    let path = root.appendingPathComponent("settings.json")
+    let old: [String: Any] = ["version": 1, "slippi": "", "iso": "", "mode": "watch", "character": "FOX", "stage": "BATTLEFIELD"]
+    try JSONSerialization.data(withJSONObject: old).write(to: path)
+    var migrated = try PlaySettings.load(path, catalog: catalog)
+    try require(migrated.model == "o65" && migrated.percentile == 0.95 && migrated.lambda_value == 1, "settings migration failed")
+    migrated.model = "pi_ref"; migrated.percentile = 0.3; migrated.lambda_value = 10
+    try migrated.save(path)
+    try require(try PlaySettings.load(path, catalog: catalog) == migrated, "settings round trip failed")
+    var invalid = try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
+    invalid["percentile"] = 2.0
+    try JSONSerialization.data(withJSONObject: invalid).write(to: path)
+    var rejected = false
+    do { _ = try PlaySettings.load(path, catalog: catalog) } catch { rejected = true }
+    try require(rejected, "invalid conditioning accepted")
+
+    let script = root.appendingPathComponent("worker.py")
+    let source = """
+    import os,sys,signal,subprocess,time
+    from pathlib import Path
+    if os.getpgrp()!=os.getpid():os.setsid()
+    signal.signal(signal.SIGTERM,signal.SIG_IGN)
+    out=Path(sys.argv[4])
+    child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)'],start_new_session=True)
+    (out/'dolphin.pid').write_text(str(child.pid))
+    (out/'worker.pid').write_text(str(os.getpid()))
+    (out/'replays').mkdir()
+    (out/'replays/test.slp').write_text('test')
+    while True:time.sleep(.1)
+    """
+    try source.write(to: script, atomically: true, encoding: .utf8)
+    let launcher = root.appendingPathComponent("test runtime")
+    try "#!/bin/sh\nexec /usr/bin/python3 \"$(dirname \"$0\")/worker.py\" \"$@\"\n".write(to: launcher, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
+    let controller = try MatchController(resources: resources, runtime: launcher, directory: root.appendingPathComponent("live settings"))
+    controller.settings.slippi = "/Applications/Slippi Dolphin.app"; controller.settings.iso = "/tmp/Melee game.ciso"
+    func outputs() -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: controller.directory.appendingPathComponent("matches"), includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
+    }
+    func wait(_ predicate: () -> Bool) throws {
+        let deadline = Date().addingTimeInterval(12)
+        while !predicate() && Date() < deadline {
+            controller.poll()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        }
+        try require(predicate(), "native process check timed out: \(controller.status)")
+    }
+    controller.start()
+    defer { controller.forceStop() }
+    try wait { outputs().count == 1 && FileManager.default.fileExists(atPath: outputs()[0].appendingPathComponent("dolphin.pid").path) }
+    controller.settings.lambda_value = 2; controller.settings.percentile = 0.6; try controller.persist()
+    let live = try JSONSerialization.jsonObject(with: Data(contentsOf: outputs()[0].appendingPathComponent("conditioning.json"))) as! [String: Any]
+    try require(live["revision"] as? Int == 1 && live["percentile"] as? Double == 0.6, "native live update failed")
+    controller.stop(rematch: true)
+    try wait { outputs().count == 2 && FileManager.default.fileExists(atPath: outputs()[1].appendingPathComponent("dolphin.pid").path) }
+    controller.stop()
+    try wait { !controller.running }
+    var pids: [Int32] = []
+    for output in outputs() {
+        for file in ["dolphin.pid", "worker.pid"] {
+            let text = try String(contentsOf: output.appendingPathComponent(file))
+            if let pid = Int32(text) { pids.append(pid) }
+        }
+    }
+    for pid in pids {
+        let ps = Process(); ps.executableURL = URL(fileURLWithPath: "/bin/ps"); ps.arguments = ["-p", String(pid), "-o", "stat="]
+        let pipe = Pipe(); ps.standardOutput = pipe; try ps.run(); ps.waitUntilExit()
+        let status = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        try require(status.isEmpty || status.hasPrefix("Z"), "native cleanup left process \(pid)")
+    }
+    let result: [String: Any] = ["settings_migration": true, "settings_persistence": true, "live_update": true, "rematch": true, "forced_cleanup": true, "pids": pids]
+    try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report)
+}
+
+@MainActor
+final class LiveExercise {
+    private let controller: MatchController
+    private let report: URL
+    private var timer: Timer?
+    private var phase = 0
+    private var changedAt = Date()
+    private let deadline = Date().addingTimeInterval(100)
+    init(controller: MatchController, report: URL) { self.controller = controller; self.report = report }
+    private func outputs() -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: controller.directory.appendingPathComponent("matches"), includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
+    }
+    private func playing(_ count: Int) -> Bool {
+        let matches = outputs()
+        guard matches.count == count else { return false }
+        return ((try? FileManager.default.contentsOfDirectory(atPath: matches[count - 1].appendingPathComponent("replays").path)) ?? []).contains { $0.hasSuffix(".slp") }
+    }
+    func start() {
+        controller.start()
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let owner = self else { return }; Task { @MainActor in owner.tick() }
+        }
+    }
+    private func tick() {
+        if Date() > deadline || controller.failed { phase = -1; timer?.invalidate(); NSApp.terminate(nil); return }
+        do {
+            if phase == 0 && playing(1) {
+                controller.settings.percentile = 0.5; controller.settings.lambda_value = 2; try controller.persist()
+                phase = 1; changedAt = Date()
+            } else if phase == 1 && Date().timeIntervalSince(changedAt) > 1 {
+                controller.stop(rematch: true); phase = 2
+            } else if phase == 2 && playing(2) {
+                controller.settings.percentile = 0.99; controller.settings.lambda_value = 0.5; try controller.persist()
+                phase = 3; changedAt = Date()
+            } else if phase == 3 && Date().timeIntervalSince(changedAt) > 1 {
+                timer?.invalidate(); NSApp.terminate(nil)
+            }
+        } catch { controller.show(error) }
+    }
+    func finish() {
+        let result: [String: Any] = ["complete": phase == 3, "model": controller.settings.model,
+                                    "running_at_exit": controller.running, "matches": outputs().map(\.path)]
+        do { try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report) }
+        catch { fputs("Native exercise report: \(error)\n", stderr) }
+    }
+}
