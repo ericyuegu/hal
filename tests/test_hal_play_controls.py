@@ -66,7 +66,15 @@ def test_live_controls_reject_rotation_errors_and_preserve_last_applied_revision
 def test_settings_migrate_then_preserve_selected_model_and_live_values(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     old = asdict(Settings())
-    for name in ("model", "lambda_value", "percentile", "player1_character", "player1_sd_stocks", "player2_sd_stocks"):
+    for name in (
+        "o59_timing",
+        "model",
+        "lambda_value",
+        "percentile",
+        "player1_character",
+        "player1_sd_stocks",
+        "player2_sd_stocks",
+    ):
         old.pop(name)
     path.write_text(json.dumps({"version": 1, **old}))
     assert load_settings(path) == Settings()

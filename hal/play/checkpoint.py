@@ -21,6 +21,8 @@ DIRECTORY = "o65-fixed-resume/pilot/train/checkpoints"
 
 def checkpoint_kind(manifest: Path) -> Model:
     metadata = json.loads(manifest.read_text())
+    if isinstance(metadata, dict) and metadata.get("format") == "hal.play.o59.v1":
+        return "o59"
     if isinstance(metadata, dict) and metadata.get("format") == "hal.play.reference.v1":
         return "pi_ref"
     read_training_manifest(manifest)

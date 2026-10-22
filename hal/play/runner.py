@@ -27,6 +27,9 @@ from hal.play.conditioning import LiveConditioning
 from hal.play.handicap import StockHandicap
 from hal.play.inference import Backend
 from hal.play.inference import LocalPolicy
+from hal.play.o59_checkpoint import O59Checkpoint
+from hal.play.o59_checkpoint import load_o59
+from hal.play.o59_inference import O59Policy
 from hal.play.settings import Settings
 from hal.play.slippi import local_dolphin_version
 from hal.play.slippi import resolve_slippi
@@ -124,7 +127,9 @@ def run_match(
     kind = checkpoint_kind(manifest)
     if settings.model != kind:
         raise ValueError("selected model and checkpoint disagree")
-    checkpoint = verified_checkpoint(manifest)
+    checkpoint = load_o59(manifest) if kind == "o59" else verified_checkpoint(manifest)
+    delay, replan = settings.timing
+    precision = "fp32" if isinstance(checkpoint, O59Checkpoint) else checkpoint.model.decoder_precision
     revision = source_revision()
     matchup, ports = match_setup(settings)
     output.mkdir(parents=True, exist_ok=True)
@@ -150,10 +155,10 @@ def run_match(
                 "seed": seed,
                 "backend": backend,
                 "graphics_backend": graphics_backend,
-                "delay": 8,
-                "replan": 4,
+                "delay": delay,
+                "replan": replan,
                 "player_id": 0,
-                "decoder_precision": checkpoint.model.decoder_precision,
+                "decoder_precision": precision,
                 "conditioning_history": "conditioning-history.jsonl",
                 "environment": {
                     "python": sys.version.split()[0],
@@ -171,7 +176,11 @@ def run_match(
     frame_seconds: list[float] = []
     with torch.inference_mode(), ExitStack() as cleanup:
         torch.set_num_threads(1)
-        policy = LocalPolicy(checkpoint, ports, seed=seed, backend=backend)
+        policy = (
+            O59Policy(checkpoint, ports, seed=seed, backend=backend, delay=delay, replan=replan)
+            if isinstance(checkpoint, O59Checkpoint)
+            else LocalPolicy(checkpoint, ports, seed=seed, backend=backend)
+        )
         cleanup.callback(policy.close)
         policy.set_conditioning(initial_conditioning)
         history = cleanup.enter_context((output / "conditioning-history.jsonl").open("w", buffering=1))
@@ -205,7 +214,7 @@ def run_match(
                         break
                     continue
                 giving_stocks = False
-            if policy.frame % 4 == 0:
+            if policy.frame % replan == 0:
                 update = live.read()
                 if update is not None:
                     policy.set_conditioning(update.values)
@@ -278,18 +287,27 @@ def run_match(
                 **asdict(metrics),
                 "seed": seed,
                 "settings": asdict(settings),
-                "delay": 8,
-                "replan": 4,
+                "delay": delay,
+                "replan": replan,
                 "lambda": initial_conditioning.lambda_value,
                 "percentile": initial_conditioning.percentile,
                 "final_conditioning": asdict(policy.conditioning),
                 "conditioning_history": "conditioning-history.jsonl",
                 "player_id": 0,
-                "decoder_precision": checkpoint.model.decoder_precision,
+                "decoder_precision": precision,
                 "model_kind": kind,
                 "source_revision": revision,
                 "timing_variance_ms": timing_variance,
                 "format": "hal.play.match.v1",
+                "inference_ms": (
+                    {
+                        "mean": float(np.mean(policy.inference_seconds) * 1000),
+                        "p95": float(np.quantile(policy.inference_seconds, 0.95) * 1000),
+                        "p99": float(np.quantile(policy.inference_seconds, 0.99) * 1000),
+                    }
+                    if isinstance(policy, O59Policy) and policy.inference_seconds
+                    else None
+                ),
             },
             indent=2,
         )

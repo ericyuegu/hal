@@ -55,9 +55,13 @@ def write_catalog(root: Path) -> Path:
     verified_checkpoint(trained)
     reference = root / "reference/reference.json"
     verified_checkpoint(reference)
+    from hal.play.o59_checkpoint import load_o59
+
+    load_o59(root / "o59/o59.json")
     catalog = Catalog(
         1,
         (
+            ModelOption("o59", "059 247M", "Original pretrained, update 131,072", "o59/o59.json"),
             ModelOption("pi_ref", "pi_ref", "Original pretrained policy", "reference/reference.json"),
             ModelOption("o65", "O65", f"Self-play, update {metadata['update']:,}", f"checkpoint/{trained.name}"),
         ),

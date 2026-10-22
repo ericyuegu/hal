@@ -17,7 +17,8 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try JSONSerialization.data(withJSONObject: old).write(to: path)
     var migrated = try PlaySettings.load(path, catalog: catalog)
     try require(migrated.model == "o65" && migrated.percentile == 0.95 && migrated.lambda_value == 1, "settings migration failed")
-    migrated.model = "pi_ref"; migrated.percentile = 0.3; migrated.lambda_value = 10
+    try require(migrated.o59_timing == "6/3" && migrated.version == 4, "059 timing migration failed")
+    migrated.model = "o59"; migrated.o59_timing = "4/2"; migrated.percentile = 0.3; migrated.lambda_value = 10
     migrated.character = "FALCO"; migrated.player1_character = "MARTH"
     migrated.player1_sd_stocks = 2; migrated.player2_sd_stocks = 1
     try migrated.save(path)
@@ -106,7 +107,7 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     try require(unrelated.isRunning, "idle cleanup used a stale process ID")
     try savedPID.write(to: staleFile, atomically: true, encoding: .utf8)
-    let result: [String: Any] = ["settings_migration": true, "settings_persistence": true, "separate_characters": true, "next_game_same_worker": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
+    let result: [String: Any] = ["o59_timing": true, "settings_migration": true, "settings_persistence": true, "separate_characters": true, "next_game_same_worker": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
     try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report)
 }
 

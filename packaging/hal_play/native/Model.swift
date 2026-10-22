@@ -22,7 +22,7 @@ struct Catalog: Codable {
     static func load(_ root: URL) throws -> Catalog {
         let data = try Data(contentsOf: root.appendingPathComponent("models.json"))
         let catalog = try JSONDecoder().decode(Catalog.self, from: data)
-        guard catalog.version == 1, Set(catalog.models.map(\.id)) == ["o65", "pi_ref"],
+        guard catalog.version == 1, Set(catalog.models.map(\.id)) == ["o65", "pi_ref", "o59"],
               !catalog.characters.isEmpty, !catalog.stages.isEmpty,
               catalog.models.allSatisfy({ !$0.manifest.hasPrefix("/") && !$0.manifest.split(separator: "/").contains("..") }) else {
             throw SettingsError.invalid
@@ -35,7 +35,7 @@ enum SettingsError: LocalizedError {
     var errorDescription: String? { "HAL Play settings or bundled models are invalid." }
 }
 struct PlaySettings: Codable, Equatable {
-    var version = 3
+    var version = 4
     var slippi = ""
     var iso = ""
     var mode = "play"
@@ -47,6 +47,7 @@ struct PlaySettings: Codable, Equatable {
     var model = "o65"
     var lambda_value = 1.0
     var percentile = 0.95
+    var o59_timing = "6/3"
 
     static func load(_ url: URL, catalog: Catalog) throws -> PlaySettings {
         guard FileManager.default.fileExists(atPath: url.path) else { return PlaySettings() }
@@ -57,15 +58,18 @@ struct PlaySettings: Codable, Equatable {
         }
         let fields: Set<String> = ["version", "slippi", "iso", "mode", "character", "stage"]
         let v2 = fields.union(["model", "lambda_value", "percentile"])
-        if version == 1 && Set(raw.keys) == fields {
-            raw["model"] = "o65"; raw["lambda_value"] = 1.0; raw["percentile"] = 0.95
-        } else if version == 2 && Set(raw.keys) == v2 {
-        } else if version != 3 || Set(raw.keys) != v2.union(["player1_character", "player1_sd_stocks", "player2_sd_stocks"]) { throw SettingsError.invalid }
-        if version < 3 { raw["player1_character"] = raw["character"]; raw["version"] = 3; raw["player1_sd_stocks"] = 0; raw["player2_sd_stocks"] = 0 }
+        let v3 = v2.union(["player1_character", "player1_sd_stocks", "player2_sd_stocks"])
+        let v4 = v3.union(["o59_timing"])
+        guard (1...4).contains(version), Set(raw.keys) == [fields, v2, v3, v4][version - 1] else { throw SettingsError.invalid }
+        if version < 2 { raw["model"] = "o65"; raw["lambda_value"] = 1.0; raw["percentile"] = 0.95 }
+        if version < 3 { raw["player1_character"] = raw["character"]; raw["player1_sd_stocks"] = 0; raw["player2_sd_stocks"] = 0 }
+        if version < 4 { raw["o59_timing"] = "6/3" }
+        raw["version"] = 4
         let settings = try JSONDecoder().decode(PlaySettings.self, from: JSONSerialization.data(withJSONObject: raw))
         guard settings.lambda_value.isFinite, (0.01...100).contains(settings.lambda_value),
               settings.percentile.isFinite, (0.1...0.999).contains(settings.percentile),
               (0...4).contains(settings.player1_sd_stocks), (0...4).contains(settings.player2_sd_stocks),
+              ["4/2", "6/3"].contains(settings.o59_timing),
               ["play", "watch"].contains(settings.mode),
               catalog.characters.contains(where: { $0.id == settings.character }),
               catalog.characters.contains(where: { $0.id == settings.player1_character }),

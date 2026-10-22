@@ -18,9 +18,11 @@ from hal.sim.session import PlayerSetup
 from hal.sim.session import Session
 
 
-@pytest.mark.parametrize("version", [1, 2, 3])
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
 def test_settings_migrate_both_characters(tmp_path: Path, version: int) -> None:
     raw = asdict(Settings(character="FALCO", player1_character="MARTH"))
+    if version < 4:
+        raw.pop("o59_timing")
     if version < 3:
         raw.pop("player1_character")
         raw.pop("player1_sd_stocks")
@@ -32,10 +34,10 @@ def test_settings_migrate_both_characters(tmp_path: Path, version: int) -> None:
     path.write_text(json.dumps({"version": version, **raw}))
     settings = load_settings(path)
     assert settings.character == "FALCO"
-    assert settings.player1_character == ("MARTH" if version == 3 else "FALCO")
+    assert settings.player1_character == ("MARTH" if version >= 3 else "FALCO")
     save_settings(path, settings)
     assert load_settings(path) == settings
-    assert json.loads(path.read_text())["version"] == 3
+    assert json.loads(path.read_text())["version"] == 4
 
 
 def test_watch_characters_are_independent() -> None:

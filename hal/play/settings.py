@@ -9,7 +9,7 @@ from typing import Literal
 from hal.play.conditioning import Conditioning
 
 Mode = Literal["play", "watch"]
-Model = Literal["o65", "pi_ref"]
+Model = Literal["o65", "pi_ref", "o59"]
 CHARACTERS = (
     "FOX",
     "FALCO",
@@ -54,12 +54,21 @@ class Settings:
     player1_character: str = "FOX"
     player1_sd_stocks: int = 0
     player2_sd_stocks: int = 0
+    o59_timing: str = "6/3"
+
+    @property
+    def timing(self) -> tuple[int, int]:
+        if self.model != "o59":
+            return (8, 4)
+        return (4, 2) if self.o59_timing == "4/2" else (6, 3)
 
     def __post_init__(self) -> None:
         Conditioning(self.lambda_value, self.percentile)
         if any(type(n) is not int or not 0 <= n <= 4 for n in (self.player1_sd_stocks, self.player2_sd_stocks)):
             raise ValueError("starting stock losses must be integers in [0, 4]")
-        if self.model not in ("o65", "pi_ref"):
+        if self.o59_timing not in ("4/2", "6/3"):
+            raise ValueError("unsupported 059 timing")
+        if self.model not in ("o65", "pi_ref", "o59"):
             raise ValueError("unsupported model selection")
         if not isinstance(self.slippi, str) or not isinstance(self.iso, str):
             raise ValueError("Slippi and ISO paths must be strings")
@@ -79,7 +88,7 @@ def application_directory() -> Path:
 def save_settings(path: Path, settings: Settings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".partial")
-    temporary.write_text(json.dumps({"version": 3, **asdict(settings)}, indent=2) + "\n")
+    temporary.write_text(json.dumps({"version": 4, **asdict(settings)}, indent=2) + "\n")
     temporary.replace(path)
 
 
@@ -96,7 +105,9 @@ def load_settings(path: Path) -> Settings:
         expected |= {"model", "lambda_value", "percentile"}
     if version >= 3:
         expected |= {"player1_character", "player1_sd_stocks", "player2_sd_stocks"}
-    if version not in (1, 2, 3):
+    if version >= 4:
+        expected |= {"o59_timing"}
+    if version not in (1, 2, 3, 4):
         raise ValueError("unsupported HAL Play settings version")
     if set(data) != expected:
         raise ValueError("unsupported HAL Play settings fields")
@@ -112,4 +123,5 @@ def load_settings(path: Path) -> Settings:
         data.get("player1_character", data["character"]),
         data.get("player1_sd_stocks", 0),
         data.get("player2_sd_stocks", 0),
+        data.get("o59_timing", "6/3"),
     )

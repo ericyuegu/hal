@@ -27,6 +27,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--backend", choices=("cpu", "mps"), default="mps")
     parser.add_argument("--lambda-value", type=float, default=1.0)
+    parser.add_argument("--o59-timing", choices=("4/2", "6/3"), default="6/3")
+    parser.add_argument("--max-frames", type=int, default=60 * 60 * 12)
     parser.add_argument("--u", type=float, default=0.95)
     parser.add_argument("--control-file", type=Path)
     args = parser.parse_args()
@@ -45,6 +47,7 @@ def main() -> None:
         player1_character=args.player1_character or args.character,
         player1_sd_stocks=args.player1_sd_stocks,
         player2_sd_stocks=args.sd_stocks,
+        o59_timing=args.o59_timing,
     )
     print(
         run_match(
@@ -55,6 +58,7 @@ def main() -> None:
             lambda _pid: None,
             seed=args.seed,
             backend=args.backend,
+            max_frames=args.max_frames,
             control_path=args.control_file,
         )
     )

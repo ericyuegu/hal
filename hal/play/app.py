@@ -18,6 +18,8 @@ from hal.play.settings import load_settings
 
 def bundled_manifest(model: Model = "o65") -> Path:
     root = Path(__file__).resolve().parent
+    if model == "o59":
+        return root / "o59/o59.json"
     if model == "pi_ref":
         manifest = root / "reference/reference.json"
         if not manifest.is_file():
@@ -88,16 +90,25 @@ def main() -> None:
         from hal.play.checkpoint import verified_checkpoint
 
         model = sys.argv[2] if len(sys.argv) == 4 else "o65"
-        if model not in ("o65", "pi_ref"):
+        if model not in ("o65", "pi_ref", "o59"):
             raise ValueError("unsupported model selection")
-        checkpoint = verified_checkpoint(bundled_manifest(cast(Model, model)))
+        from hal.play.o59_checkpoint import O59Checkpoint
+        from hal.play.o59_checkpoint import load_o59
+
+        checkpoint = (
+            load_o59(bundled_manifest("o59"))
+            if model == "o59"
+            else verified_checkpoint(bundled_manifest(cast(Model, model)))
+        )
         Path(sys.argv[-1]).write_text(
             json.dumps(
                 {
                     "model": model,
                     "update": checkpoint.provenance["update"],
                     "sha256": checkpoint.checkpoint_sha256,
-                    "decoder_precision": checkpoint.model.decoder_precision,
+                    "decoder_precision": "fp32"
+                    if isinstance(checkpoint, O59Checkpoint)
+                    else checkpoint.model.decoder_precision,
                     "source_revision": source_revision(),
                 }
             )

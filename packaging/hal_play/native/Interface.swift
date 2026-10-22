@@ -163,6 +163,10 @@ struct PlayWindow: View {
                 Card(title: "Match") {
                     SelectRow(label: "Model", value: $controller.settings.model,
                               choices: controller.catalog.models.map { Choice(id: $0.id, title: $0.title, detail: $0.detail) }).disabled(controller.running)
+                    if controller.settings.model == "o59" {
+                        SelectRow(label: "059 timing (delay / replan frames)", value: $controller.settings.o59_timing,
+                                  choices: [Choice(id: "4/2", title: "D = 4, R = 2"), Choice(id: "6/3", title: "D = 6, R = 3")]).disabled(controller.running)
+                    }
                     if controller.settings.mode == "watch" {
                         SelectRow(label: "Player 1", value: $controller.settings.player1_character, choices: controller.catalog.characters)
                     }
@@ -211,16 +215,16 @@ struct PlayWindow: View {
                                 Text("λ").font(.system(size: 12, weight: .semibold))
                                 Text("Lambda").font(.system(size: 11)).foregroundColor(muted)
                                 Spacer()
-                                Text(controller.settings.model == "pi_ref" ? "Not used" : String(format: "%.3g", controller.settings.lambda_value))
+                                Text(controller.settings.model != "o65" ? "Not used" : String(format: "%.3g", controller.settings.lambda_value))
                                     .font(.system(size: 12, weight: .medium, design: .monospaced))
                             }
                             Slider(value: Binding(get: { log10(controller.settings.lambda_value) },
                                                   set: { controller.settings.lambda_value = pow(10, $0) }), in: -2...2, step: 0.01)
                                 .tint(accent).accessibilityLabel("Lambda, logarithmic scale")
                                 .help("0.01 to 100, on a logarithmic scale. Available with O65.")
-                        }.disabled(controller.settings.model == "pi_ref").opacity(controller.settings.model == "pi_ref" ? 0.4 : 1)
+                        }.disabled(controller.settings.model != "o65").opacity(controller.settings.model != "o65" ? 0.4 : 1)
                         HStack {
-                            Text(controller.settings.model == "pi_ref" ? "Lambda is available with O65." : "Adjust while the match runs.")
+                            Text(controller.settings.model != "o65" ? "Lambda is available with O65." : "Adjust while the match runs.")
                                 .font(.system(size: 10)).foregroundColor(muted)
                             Spacer()
                             Button("Reset") { controller.settings.percentile = 0.95; controller.settings.lambda_value = 1.0 }

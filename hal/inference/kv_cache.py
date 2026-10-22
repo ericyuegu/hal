@@ -51,8 +51,8 @@ class KVCache:
         batch_size: int = 1,
         dtype: torch.dtype | None = None,
     ) -> None:
-        if update_frames not in (1, 2, 4):
-            raise ValueError("KV cache updates must contain one, two, or four frames")
+        if update_frames not in (1, 2, 3, 4):
+            raise ValueError("KV cache updates must contain one to four frames")
         if batch_size < 1:
             raise ValueError("KV cache batch size must be positive")
         config = model.cfg
