@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import patch
 
@@ -505,3 +506,20 @@ def test_publication_client_retries_a_transient_r2_internal_error(monkeypatch: p
     client.meta.events.register("before-send.s3.PutObject", respond)
     client.put_object(Bucket="hal", Key="o65/pilot-results/run/state/file", Body=b"state")
     assert len(sent) == 2
+
+
+def test_publication_failure_after_pending_poll_is_not_lost(tmp_path: Path) -> None:
+    class FailingFuture(Future[None]):
+        def done(self) -> bool:
+            observed = super().done()
+            if not observed:
+                self.set_exception(OSError("late upload failure"))
+            return observed
+
+    publisher = self_play_publication.CheckpointPublisher(
+        self_play_publication.Args(tmp_path / "source", tmp_path / "destination", "test", "o65/pilot-results/test")
+    )
+    publisher.pending.append(FailingFuture())
+    publisher.check()
+    with pytest.raises(OSError, match="late upload failure"):
+        publisher.close()

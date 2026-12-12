@@ -152,9 +152,15 @@ class CheckpointPublisher:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="checkpoint-publication")
 
     def check(self) -> None:
-        done = [future for future in self.pending if future.done()]
-        self.pending = [future for future in self.pending if not future.done()]
-        for future in done:
+        self._drain(wait=False)
+
+    def _drain(self, *, wait: bool) -> None:
+        pending, self.pending = self.pending, []
+        for future in pending:
+            # A worker can fail between two calls to done(). Inspect each future once.
+            if not wait and not future.done():
+                self.pending.append(future)
+                continue
             try:
                 future.result()
             except BaseException as error:
@@ -213,16 +219,7 @@ class CheckpointPublisher:
                 snapshot.cleanup()
 
     def wait(self) -> None:
-        pending = list(self.pending)
-        self.pending.clear()
-        for future in pending:
-            try:
-                future.result()
-            except BaseException as error:
-                if self.failure is None:
-                    self.failure = error
-        if self.failure is not None:
-            raise self.failure
+        self._drain(wait=True)
 
     def close(self) -> None:
         try:
