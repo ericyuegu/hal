@@ -494,6 +494,8 @@ class NativeCli:
     decoder_precision: DecoderPrecision = "bf16"
     compile_cache: Path | None = None
     publication: self_play_publication.Args | None = None
+    fixed_delay: int | None = None
+    matchup: tuple[int, int] | None = None
     percentile_alpha: float = 15.0
     percentile_beta: float = 1.2
 
@@ -567,11 +569,20 @@ def train_native(config: NativeCli) -> None:
     checkpoint.model.requires_grad_(True)
     checkpoint.model.percentile_head.requires_grad_(False)
     checkpoint.model.value_head.requires_grad_(checkpoint.model.critic_kind == "residual_scalar")
-    schedule = development_config(checkpoint.model.head_offsets)
+    offsets = checkpoint.model.head_offsets
+    schedule = (
+        development_config(offsets)
+        if config.fixed_delay is None
+        else ScheduleConfig((DelayReplan(config.fixed_delay, 4),), offsets)
+    )
     policy = TransformerPolicy(checkpoint.model, schedule, checkpoint.statistics)
     sampling = read_native_sampler(
         config.sampler, percentile_alpha=config.percentile_alpha, percentile_beta=config.percentile_beta
     )
+    if config.matchup is not None:
+        sampling = dataclasses.replace(
+            sampling, matchups=tuple(row for row in sampling.matchups if row.characters == config.matchup)
+        )
     for row in sampling.identities:
         if row.identity >= policy.model.cfg.player_vocab_size:
             raise ValueError("sampler identity is outside the checkpoint vocabulary")

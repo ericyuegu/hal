@@ -188,3 +188,15 @@ def test_default_pilot_command_keeps_its_current_settings() -> None:
     assert "--training.gamma" not in flags
     assert "--percentile-alpha" not in flags
     assert dataclasses.replace(pilot.OLD, name="scale", advantage_scale="warmup") == pilot.get_arm("scale")
+
+
+@pytest.mark.parametrize("delay", [8, 18])
+def test_dense_fox_delay_grid_controls_percentile_prior(delay: int) -> None:
+    high = arm_command(f"d{delay}-high")
+    center = arm_command(f"d{delay}-center")
+    flags = flag_values(high)
+    assert flags["--fixed-delay"] == str(delay)
+    assert flags["--checkpoint"] == str(pilot.DENSE_CHECKPOINT)
+    assert high[high.index("--matchup") + 1 : high.index("--training.actor-lr")] == ["1", "1"]
+    assert flags["--training.actor-lr"] == "3e-5"
+    assert flag_values(center) == flags | {"--percentile-alpha": "3", "--percentile-beta": "3"}

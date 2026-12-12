@@ -20,10 +20,15 @@ import tyro
 import wandb
 
 from hal.eval.self_play_checkpoint import read_training_manifest
+from hal.eval.self_play_checkpoint import sha256
 from hal.training.self_play_publication import compact_checkpoints
 
 ROOT = Path(__file__).resolve().parents[2]
-ArmName = Literal["old", "reward", "critic", "scale", "matchup", "exploiters"]
+ArmName = Literal[
+    "old", "reward", "critic", "scale", "matchup", "exploiters", "d8-high", "d18-high", "d8-center", "d18-center"
+]
+DENSE_CHECKPOINT = Path("/o65-results/pi-ref-dense/final.pt")
+DENSE_SHA256 = "29b9d5311e0430213ea2ec0b933299c2ea4eb15327bea4a5570b485c7bb35606"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
@@ -39,6 +44,9 @@ class Arm:
     critic_hidden_dim: int = 128
     critic_depth: int = 0
     advantage_scale: Literal["batch", "warmup"] = "batch"
+    fox_delay: int | None = None
+    percentile_alpha: float = 5
+    percentile_beta: float = 1.3
 
 
 OLD = Arm("old")
@@ -70,8 +78,16 @@ ARMS = (
 )
 
 
+DELAY_ARMS = (
+    Arm("d8-high", fox_delay=8),
+    Arm("d18-high", fox_delay=18),
+    Arm("d8-center", fox_delay=8, percentile_alpha=3, percentile_beta=3),
+    Arm("d18-center", fox_delay=18, percentile_alpha=3, percentile_beta=3),
+)
+
+
 def get_arm(name: str) -> Arm:
-    for arm in ARMS:
+    for arm in (*ARMS, *DELAY_ARMS):
         if arm.name == name:
             return arm
     raise ValueError(f"unknown ablation arm: {name}")
@@ -128,12 +144,13 @@ def training_command(
         raise ValueError(
             "ablation arms require four groups of 1024 matches, 672 updates and 32-update checkpoints/warmup"
         )
+    delay = treatment.fox_delay if treatment is not None else None
     command = [
         python,
         str(root / "experiments/065_selfplay_ppo.py"),
         "train",
         "--checkpoint",
-        str(delivery / "payloads/final.pt"),
+        str(delivery / "payloads/final.pt" if delay is None else DENSE_CHECKPOINT),
         "--sampler",
         str(root / "experiments/o65/pilot-sampler.json"),
         "--data-dir",
@@ -188,13 +205,15 @@ def training_command(
                 "--training.value-loss-coefficient",
                 "0",
                 "--percentile-alpha",
-                "5",
+                str(treatment.percentile_alpha),
                 "--percentile-beta",
-                "1.3",
+                str(treatment.percentile_beta),
                 "--trace-matches",
                 "4",
             )
         )
+    if delay is not None:
+        command.extend(("--fixed-delay", str(delay), "--matchup", "1", "1", "--training.actor-lr", "3e-5"))
     if compile_cache is not None:
         command.extend(("--compile-cache", str(compile_cache)))
     return command
@@ -397,6 +416,9 @@ def main(args: Args) -> None:
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=args.resume)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if args.arm is not None and get_arm(args.arm).fox_delay is not None:
+        if sha256(DENSE_CHECKPOINT) != DENSE_SHA256:
+            raise ValueError("dense O63 checkpoint hash mismatch")
     bind_pilot_identity(output, sha, tiny=args.tiny, arm=args.arm, sweep=args.sweep)
     available = (
         tuple(sorted(os.sched_getaffinity(0)))

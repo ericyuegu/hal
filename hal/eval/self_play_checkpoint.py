@@ -9,6 +9,7 @@ import uuid
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import fields
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from typing import TypedDict
@@ -34,6 +35,7 @@ EVALUATION_FORMAT = "hal.o65.evaluation.v4"
 CRITIC_PREFIXES = ("critic.",)
 TRAINING_FORMAT = "hal.o65.training.v13"
 TRAINING_VERSION = 13
+DENSE_HEAD_OFFSETS = (*range(1, 25), 28)
 
 
 class CheckpointShard(TypedDict):
@@ -303,24 +305,23 @@ def load_evaluation_checkpoint(
             value_hidden_dim=128,
         )
         saved_arch = saved.get("architecture")
-        expected_arch = {
-            "d_model": cfg.d_model,
-            "n_layers": cfg.n_layers,
-            "n_heads": cfg.n_heads,
-            "temporal_d_model": cfg.temporal_d_model,
-            "temporal_layers": cfg.temporal_layers,
-            "temporal_heads": cfg.temporal_heads,
-            "temporal_ff_dim": cfg.temporal_ff_dim,
-            "group_head_dim": cfg.group_head_dim,
-            "value_hidden_dim": cfg.value_hidden_dim,
-        }
-        if (
-            not isinstance(saved_arch, dict)
-            or not expected_arch.keys() <= saved_arch.keys()
-            or any(not hasattr(cfg, name) or saved_arch[name] != getattr(cfg, name) for name in saved_arch)
+        dense = isinstance(saved_arch, dict) and saved_arch.get("head_offsets") == DENSE_HEAD_OFFSETS
+        if dense:
+            cfg = replace(cfg, head_offsets=DENSE_HEAD_OFFSETS)
+        # O63 v5 stores Architecture separately from vocabulary and training settings.
+        expected_arch = asdict(cfg)
+        for key in (
+            "player_vocab_size",
+            "player_vocab_sha256",
+            "depth_alpha",
+            "hidden_std_multiplier",
+            "return_conditioning",
+            "main_stick_layout",
         ):
+            del expected_arch[key]
+        if saved_arch != expected_arch:
             raise ValueError("O63 proxy architecture differs")
-        ranges = ConditioningRanges((math.log(0.01), math.log(100)), (8, 10), (2, 4))
+        ranges = ConditioningRanges((math.log(0.01), math.log(100)), (8, 20) if dense else (8, 10), (2, 4))
         paths = source_stats_paths(tuple(saved["source_names"]), None)
         if len(paths) != 1:
             raise ValueError("O63 development requires a single statistics source")
@@ -333,7 +334,7 @@ def load_evaluation_checkpoint(
             "data_manifests": raw["provenance"]["source_manifest_sha256"],
             "statistics_sha256": statistics_digest,
         }
-        queue = 14
+        queue = 24 if dense else 14
         kind = "hl_gauss" if critic_kind is None else critic_kind
         width = 128 if critic_hidden_dim is None else critic_hidden_dim
         depth = 0 if critic_depth is None else critic_depth

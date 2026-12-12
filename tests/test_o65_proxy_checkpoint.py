@@ -190,3 +190,15 @@ def test_real_bootstrap30_checkpoint_loads_with_each_ablation_critic(kind: Criti
         depth,
     )
     assert loaded.model.temporal.return_conditioner.embedding.weight.shape[1] == 4
+
+
+def test_dense_proxy_supports_matched_short_and_long_delay() -> None:
+    source = os.environ.get("HAL_O65_DENSE_CHECKPOINT")
+    if source is None:
+        pytest.skip("set HAL_O65_DENSE_CHECKPOINT to the dense O63 bootstrap30 final.pt")
+    checkpoint = load_evaluation_checkpoint(Path(source), device=torch.device("cpu"), critic_kind="residual_scalar")
+    assert checkpoint.checkpoint_sha256 == "29b9d5311e0430213ea2ec0b933299c2ea4eb15327bea4a5570b485c7bb35606"
+    assert checkpoint.model.head_offsets == (*range(1, 25), 28)
+    assert checkpoint.model.critic.max_queue >= 21
+    assert checkpoint.model.ranges.delay == (8, 20)
+    DecisionDecoder(checkpoint.model, ((8, 4), (18, 4)), compiled=False)
