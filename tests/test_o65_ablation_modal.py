@@ -107,6 +107,15 @@ def test_ablation_dry_run_prints_and_writes_all_full_argv_without_modal(
     assert not list(tmp_path.glob("*-call.json"))
 
 
+def test_fox_sweep_reserves_time_for_each_training_schedule(tmp_path: Path) -> None:
+    launcher.launch_ablation(
+        launcher.Args(mode="ablation", sweep="fox", output=tmp_path, arms=("old", "plain18", "long8"), dry_run=True),
+        tmp_path / "budget.jsonl",
+    )
+    requests = launcher.read_ablation_plan(tmp_path / "fox-dry-run.json", "fox")
+    assert [r.timeout_seconds for r in requests] == [10800, 14400, 27300]
+
+
 def test_unknown_arm_is_rejected_before_any_modal_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     modal_call = Mock(side_effect=AssertionError("contacted Modal"))
     monkeypatch.setattr(launcher.modal.Secret, "from_name", modal_call)

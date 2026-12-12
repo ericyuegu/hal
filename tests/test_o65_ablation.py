@@ -188,3 +188,53 @@ def test_default_pilot_command_keeps_its_current_settings() -> None:
     assert "--training.gamma" not in flags
     assert "--percentile-alpha" not in flags
     assert dataclasses.replace(pilot.OLD, name="scale", advantage_scale="warmup") == pilot.get_arm("scale")
+
+
+@pytest.mark.parametrize("delay", [8, 18])
+def test_dense_fox_delay_grid_controls_percentile_prior(delay: int) -> None:
+    high = arm_command(f"d{delay}-high")
+    center = arm_command(f"d{delay}-center")
+    flags = flag_values(high)
+    assert flags["--fixed-delay"] == str(delay)
+    assert flags["--checkpoint"] == str(pilot.DENSE_CHECKPOINT)
+    assert high[high.index("--matchup") + 1 : high.index("--training.actor-lr")] == ["1", "1"]
+    assert flags["--training.actor-lr"] == "3e-5"
+    assert flag_values(center) == flags | {"--percentile-alpha": "3", "--percentile-beta": "3"}
+
+
+def test_fox1_best_response_control_starts_from_identical_weights() -> None:
+    fixed = flag_values(arm_command("fox1-fixed"))
+    live = flag_values(arm_command("fox1-self"))
+    assert fixed == live | {"--training.lane-layout": "reference_only", "--trace-matches": "0"}
+    assert fixed["--checkpoint"] == str(pilot.FOX1_CHECKPOINT)
+    assert fixed["--fixed-percentile"] == "0.95"
+    assert fixed["--fixed-lambda"] == "0.1"
+
+
+def test_plain_bc_pairs_keep_the_same_frozen_start_and_fixed_inputs() -> None:
+    short = flag_values(arm_command("plain8"))
+    long = flag_values(arm_command("plain18"))
+    assert short["--checkpoint"] == str(pilot.PLAIN_CHECKPOINT)
+    assert short["--fixed-percentile"] == "0.5"
+    assert short["--fixed-lambda"] == "10"
+    assert long == short | {"--fixed-delay": "18"}
+
+
+def test_long_runs_change_only_duration_and_opponent_sampling() -> None:
+    control = flag_values(arm_command("d8-high"))
+    for name in ("long8", "long8-pfsp"):
+        command = pilot.training_command(
+            Path("delivery"),
+            Path("train"),
+            tuple(range(16)),
+            matches=64,
+            groups=4,
+            updates=2304,
+            checkpoint_every=32,
+            warmup=32,
+            arm=name,
+        )
+        assert flag_values(command) == control | {
+            "--updates": "2304",
+            "--training.league-selection": "pfsp" if name == "long8-pfsp" else "latest",
+        }

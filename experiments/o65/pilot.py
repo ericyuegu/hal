@@ -20,16 +20,40 @@ import tyro
 import wandb
 
 from hal.eval.self_play_checkpoint import read_training_manifest
+from hal.eval.self_play_checkpoint import sha256
 from hal.training.self_play_publication import compact_checkpoints
 
 ROOT = Path(__file__).resolve().parents[2]
-ArmName = Literal["old", "reward", "critic", "scale", "matchup", "exploiters"]
+ArmName = Literal[
+    "old",
+    "reward",
+    "critic",
+    "scale",
+    "matchup",
+    "exploiters",
+    "d8-high",
+    "d18-high",
+    "d8-center",
+    "d18-center",
+    "fox1-fixed",
+    "fox1-self",
+    "plain8",
+    "plain18",
+    "long8",
+    "long8-pfsp",
+]
+PLAIN_CHECKPOINT = Path("/o65-results/dec12-inputs/o62-start.pt")
+PLAIN_SHA256 = "bb448d6762351717d86f14a514307c375c2642169ef9117a52589c08772682a5"
+FOX1_SHA256 = "84333e509413cd94c889c00dfa15563ea3f791e2d922194f231dd932ed67902d"
+FOX1_CHECKPOINT = Path("/o65-results/fox1-fox-ditto/pilot/train/checkpoints") / f"{FOX1_SHA256}.actor.pt"
+DENSE_CHECKPOINT = Path("/o65-results/pi-ref-dense/final.pt")
+DENSE_SHA256 = "29b9d5311e0430213ea2ec0b933299c2ea4eb15327bea4a5570b485c7bb35606"
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
 class Arm:
     name: ArmName
-    lane_layout: Literal["self_play_heavy", "anchor_heavy"] = "self_play_heavy"
+    lane_layout: Literal["self_play_heavy", "anchor_heavy", "reference_only"] = "self_play_heavy"
     league_selection: Literal["latest", "pfsp", "exploiters"] = "latest"
     snapshot_interval: int = 256
     opponent_weight_power: float = 0
@@ -39,6 +63,11 @@ class Arm:
     critic_hidden_dim: int = 128
     critic_depth: int = 0
     advantage_scale: Literal["batch", "warmup"] = "batch"
+    fox_delay: int | None = None
+    source: Literal["proxy", "dense", "fox1", "plain"] = "proxy"
+    updates: int = 672
+    percentile_alpha: float = 5
+    percentile_beta: float = 1.3
 
 
 OLD = Arm("old")
@@ -70,8 +99,28 @@ ARMS = (
 )
 
 
+FOX_ARMS = (
+    Arm("fox1-fixed", fox_delay=8, source="fox1", lane_layout="reference_only"),
+    Arm("fox1-self", fox_delay=8, source="fox1"),
+    Arm("d8-high", fox_delay=8, source="dense"),
+    Arm("d18-high", fox_delay=18, source="dense"),
+    Arm("d8-center", fox_delay=8, source="dense", percentile_alpha=3, percentile_beta=3),
+    Arm("d18-center", fox_delay=18, source="dense", percentile_alpha=3, percentile_beta=3),
+    Arm("plain8", fox_delay=8, source="plain"),
+    Arm("plain18", fox_delay=18, source="plain"),
+    Arm("long8", fox_delay=8, source="dense", updates=2304),
+    Arm("long8-pfsp", fox_delay=8, source="dense", updates=2304, league_selection="pfsp"),
+)
+
+EXTRA_INPUTS = {
+    "dense": (DENSE_CHECKPOINT, DENSE_SHA256),
+    "fox1": (FOX1_CHECKPOINT, FOX1_SHA256),
+    "plain": (PLAIN_CHECKPOINT, PLAIN_SHA256),
+}
+
+
 def get_arm(name: str) -> Arm:
-    for arm in ARMS:
+    for arm in (*ARMS, *FOX_ARMS):
         if arm.name == name:
             return arm
     raise ValueError(f"unknown ablation arm: {name}")
@@ -124,16 +173,25 @@ def training_command(
     python: str = sys.executable,
 ) -> list[str]:
     treatment = get_arm(arm) if arm is not None else None
-    if treatment is not None and (matches, groups, updates, checkpoint_every, warmup) != (64, 4, 672, 32, 32):
+    if treatment is not None and (matches, groups, updates, checkpoint_every, warmup) != (
+        64,
+        4,
+        treatment.updates,
+        32,
+        32,
+    ):
         raise ValueError(
-            "ablation arms require four groups of 1024 matches, 672 updates and 32-update checkpoints/warmup"
+            f"ablation arms require four groups of 1024 matches, {treatment.updates} updates and 32-update checkpoints/warmup"
         )
+    delay = treatment.fox_delay if treatment is not None else None
+    source = treatment.source if treatment else "proxy"
+    checkpoint = delivery / "payloads/final.pt" if source == "proxy" else EXTRA_INPUTS[source][0]
     command = [
         python,
         str(root / "experiments/065_selfplay_ppo.py"),
         "train",
         "--checkpoint",
-        str(delivery / "payloads/final.pt"),
+        str(checkpoint),
         "--sampler",
         str(root / "experiments/o65/pilot-sampler.json"),
         "--data-dir",
@@ -188,13 +246,19 @@ def training_command(
                 "--training.value-loss-coefficient",
                 "0",
                 "--percentile-alpha",
-                "5",
+                str(treatment.percentile_alpha),
                 "--percentile-beta",
-                "1.3",
+                str(treatment.percentile_beta),
                 "--trace-matches",
-                "4",
+                "0" if treatment.lane_layout == "reference_only" else "4",
             )
         )
+    if delay is not None:
+        command.extend(("--fixed-delay", str(delay), "--matchup", "1", "1", "--training.actor-lr", "3e-5"))
+    if source == "fox1":
+        command.extend(("--fixed-percentile", "0.95", "--fixed-lambda", "0.1"))
+    if source == "plain":
+        command.extend(("--fixed-percentile", "0.5", "--fixed-lambda", "10"))
     if compile_cache is not None:
         command.extend(("--compile-cache", str(compile_cache)))
     return command
@@ -397,6 +461,11 @@ def main(args: Args) -> None:
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=args.resume)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    source = "proxy" if args.arm is None else get_arm(args.arm).source
+    if source != "proxy":
+        checkpoint, digest = EXTRA_INPUTS[source]
+        if sha256(checkpoint) != digest:
+            raise ValueError(f"{source} checkpoint hash mismatch")
     bind_pilot_identity(output, sha, tiny=args.tiny, arm=args.arm, sweep=args.sweep)
     available = (
         tuple(sorted(os.sched_getaffinity(0)))
@@ -442,7 +511,7 @@ def main(args: Args) -> None:
         execute(["bash", str(ROOT / "docker/o65-build-msl.sh"), str(delivery)], output / "build.log", environment)
     protocol = ROOT / "experiments/o65/pilot-evaluation.json"
     run = output / "train"
-    updates = 672 if args.arm is not None else (4 if args.tiny else 2000)
+    updates = get_arm(args.arm).updates if args.arm is not None else (4 if args.tiny else 2000)
     checkpoint_every = 1 if args.tiny else 32
     command = training_command(
         delivery,
@@ -482,7 +551,7 @@ def main(args: Args) -> None:
     if not args.tiny and (last.get("train/warming", 1) or last.get("train/actor_steps", 0) == 0):
         raise RuntimeError("pilot ended without calibrated PPO training; inspect warmup before extending")
     if args.arm is not None and last["global_step"] != updates:
-        raise RuntimeError("ablation ended before its 640 PPO updates after warmup")
+        raise RuntimeError(f"ablation ended before its {updates - 32} PPO updates after warmup")
     if args.arm is None and not args.tiny and not (output / "held-out/results.json").is_file():
         consume_held_out(output, updates, protocol)
         publish(args, output)

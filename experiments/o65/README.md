@@ -56,8 +56,8 @@ describe paired matches and outcome statistics.
 
 ## Module layout
 
-`experiments/065_selfplay_ppo.py` is the thin CLI entry point (`train` and
-`verify-resume`). Core logic lives in focused modules under `experiments/o65/`:
+Run `experiments/065_selfplay_ppo.py train --verify-resume` to check the next
+update after restore. The training modules live under `experiments/o65/`.
 
 - `math.py`: counter RNG, GAE, KL, critic loss, and advantage statistics.
 - `sampling.py`: episode start, stage/character, cadence, and lambda/percentile samplers.
@@ -66,5 +66,27 @@ describe paired matches and outcome statistics.
 - `rollout.py`: dual-buffer async `NativeSimulatorShard` and `RolloutEngine`.
 - `tracing.py`: per-match `.npz` trace recorder with shaped rewards.
 - `trainer.py`: `TrainConfig`, `Trainer`, critic/actor fitting, PFSP + exploiter rotation, metrics.
-- `checkpoint.py`: `hal.o65.training.v13` save/restore and non-tautological resume verification.
+- `checkpoint.py` saves and restores `hal.o65.training.v13` and checks resume parity.
 - `pilot.py`: bounded pilot and ablation orchestration.
+
+## Fox mirror studies
+
+Use `--mode ablation --sweep NAME --arms d8-high d18-high --dry-run` with
+`scripts.launch_o65_modal` to inspect the resolved training commands. The
+default ablation set still uses the original O63 proxy. Fox arms require the
+corresponding file in `pilot.EXTRA_INPUTS` on the results volume. Each worker
+checks the file hash before training. Ablation runs publish checkpoints every
+32 updates and leave gameplay evaluation to the caller.
+
+The dense O63 arms use replan 4 and delay 8 or 18. The high and center arms
+sample episode percentiles from Beta(5, 1.3) and Beta(3, 3) respectively.
+`long8` and `long8-pfsp` extend the high arm to 2,304 updates. The two
+`fox1` arms start from the same historical actor. The fixed arm always plays
+the frozen copy. The self-play arm also plays the current learner and recent
+snapshots. Compare optimizer steps as well as rollout counts.
+
+`plain8` and `plain18` start from O62 XY. To create the input, run
+`uv run python -m experiments.o65.plain_bc --source PATH --output o62-start.pt`
+with the pinned BC checkpoint and statistics. This preserves the action
+weights and initializes the new conditioning layers to zero. The arms hold
+the percentile at 0.5 and the KL coefficient at 10.

@@ -166,6 +166,14 @@ def result_seconds(path: Path, exit_code: int) -> float:
     return float(raw["elapsed_seconds"])
 
 
+def ablation_timeout(arm: pilot.Arm) -> int:
+    if arm.updates > 672:
+        return 27300
+    if arm.source == "plain":
+        return 14400
+    return ABLATION_TIMEOUT_SECONDS
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Request:
     name: str
@@ -195,11 +203,9 @@ class Request:
         allowed = (16,) if self.mode == "smoke" else (1024,)
         if type(self.matches) is not int or self.matches not in allowed:
             raise ValueError(f"{self.mode} matches must be one of {allowed}")
-        max_timeout = (
-            PILOT_TIMEOUT_SECONDS
-            if self.mode == "pilot"
-            else (ABLATION_TIMEOUT_SECONDS if self.mode == "ablation" else 6600)
-        )
+        max_timeout = PILOT_TIMEOUT_SECONDS if self.mode == "pilot" else 6600
+        if self.arm is not None:
+            max_timeout = ablation_timeout(pilot.get_arm(self.arm))
         if type(self.timeout_seconds) is not int or not MIN_TIMEOUT_SECONDS <= self.timeout_seconds <= max_timeout:
             raise ValueError(f"timeout must be {MIN_TIMEOUT_SECONDS}..{max_timeout} seconds for {self.mode}")
         if (
@@ -434,11 +440,11 @@ def run_child(request: Request, output: Path, started: float) -> int:
         "treatment": dataclasses.asdict(pilot.get_arm(request.arm))
         if request.arm is not None
         else f"mode={request.mode}, active_matches={request.matches}; pilot: 512 windows, Beta u and pretraining identity prior",
-        "control": "hash-pinned O63 with matched episode sampling"
+        "control": "frozen starting policy with matched episode sampling"
         if is_pilot
         else "unchanged o65-dense trainer at 1024 active matches",
         "invariants": (
-            "seed 65, proxy, simulator, D/R, optimizer, 16 shards, 16 decisions per window; "
+            "seed 65, simulator, optimizer, 16 shards, 16 decisions per window; "
             + (
                 "four groups, 512 windows per step"
                 if is_pilot
@@ -799,7 +805,9 @@ def launch_ablation(args: Args, budget: Path) -> None:
             sha,
             mode="ablation",
             matches=args.matches,
-            timeout_seconds=args.timeout_seconds if args.timeout_seconds is not None else ABLATION_TIMEOUT_SECONDS,
+            timeout_seconds=args.timeout_seconds
+            if args.timeout_seconds is not None
+            else ablation_timeout(pilot.get_arm(arm)),
             arm=arm,
             sweep=args.sweep,
         )
@@ -816,7 +824,7 @@ def launch_ablation(args: Args, budget: Path) -> None:
             tuple(range(16)),
             matches=64,
             groups=4,
-            updates=672,
+            updates=pilot.get_arm(request.arm).updates if request.arm else 672,
             checkpoint_every=32,
             warmup=32,
             compile_cache=ablation_compile_cache(request.name),
@@ -848,7 +856,7 @@ def launch_ablation(args: Args, budget: Path) -> None:
         cpu=(17.0, 17.0),
         memory=(MEMORY_MIB, MEMORY_MIB),
         volumes={str(RESULTS): volume},
-        timeout=requests[0].timeout_seconds,
+        timeout=max(request.timeout_seconds for request in requests),
         startup_timeout=300,
         retries=0,
         max_containers=len(requests),
