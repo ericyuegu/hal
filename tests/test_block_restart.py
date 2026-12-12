@@ -124,6 +124,16 @@ def test_block_prefill_ignores_nonfinite_previous_episode_padding() -> None:
     torch.testing.assert_close(first.append(current), second.append(current), rtol=0, atol=0)
 
 
+@torch.inference_mode()
+def test_handoff_rejects_mixed_decoder_precision_before_advancing() -> None:
+    model = _model()
+    active = KVCache(model, 4, torch.device("cpu"))
+    secondary = KVCache(model, 4, torch.device("cpu"), history_dtype=torch.bfloat16)
+    with pytest.raises(ValueError, match="matching geometry and dtype"):
+        forward_tokens_with_block_handoff(model, torch.zeros(1, 1, 32), active, secondary)
+    assert active.next_position.item() == secondary.next_position.item() == 0
+
+
 @pytest.mark.parametrize("compiled", [False, True])
 @torch.inference_mode()
 def test_deployment_handoff_matches_full_window_across_mixed_boundaries(compiled: bool) -> None:

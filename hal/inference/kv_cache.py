@@ -381,6 +381,7 @@ def forward_tokens_with_block_handoff(
         or active.window != secondary.window
         or active.capacity != secondary.capacity
         or active.hidden.dtype != secondary.hidden.dtype
+        or active.history.dtype != secondary.history.dtype
     ):
         raise ValueError("block handoff requires distinct caches with matching geometry and dtype")
     if tokens.ndim != 3 or not 1 <= tokens.shape[1] <= 4 or tokens.shape[0] != active.batch_size:
