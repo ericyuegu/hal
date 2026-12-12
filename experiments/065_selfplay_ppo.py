@@ -661,7 +661,9 @@ def train_native(config: NativeCli) -> None:
             ):
                 raise ValueError("incompatible opponent")
             other_schedule = ScheduleConfig(schedule.configurations, other.model.head_offsets)
-            opponent = TransformerPolicy(other.model.requires_grad_(False), other_schedule, other.statistics)
+            opponent = TransformerPolicy(
+                other.model.requires_grad_(False), other_schedule, other.statistics, store_features=False
+            )
         trainer = Trainer(engine, config.training, opponent=opponent)
         head_start = None
         trainer.compilation_counter = resources.enter_context(count_compilation_starts())

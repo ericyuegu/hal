@@ -373,7 +373,13 @@ class DenseRollout:
         self.queue_error.zero_()
 
     def record_evaluation(
-        self, ids: Tensor, output: PolicyEvaluation, values: Tensor, enabled: Tensor | None = None
+        self,
+        ids: Tensor,
+        output: PolicyEvaluation,
+        values: Tensor,
+        enabled: Tensor | None = None,
+        *,
+        store_features: bool = True,
     ) -> None:
         if self.evaluation is None:
 
@@ -398,6 +404,9 @@ class DenseRollout:
         write(self.values, values)
         for target, source in zip(self.evaluation.log_distributions, output.log_distributions, strict=True):
             write(target, source)
+        # The frozen opponent never contributes learner rows and may have another trunk width.
+        if not store_features:
+            return
         for name in CRITIC_FEATURE_NAMES:
             write(getattr(self.evaluation.features, name), getattr(output.features, name))
 
@@ -590,7 +599,10 @@ class TransformerPolicy:
         model: SelfPlayTransformer,
         schedule: ScheduleConfig,
         statistics: dict[str, FeatureStats],
+        *,
+        store_features: bool = True,
     ) -> None:
+        self.store_features = store_features
         self.startup_finished = False
         self.post_startup_captures = 0
         self.capture_count = 0
@@ -915,7 +927,9 @@ class TransformerPolicy:
                             count=count,
                         )
                         values = self.values(result.features, validate=False)
-                        states.table.record_evaluation(static[10], result, values, static[9])
+                        states.table.record_evaluation(
+                            static[10], result, values, static[9], store_features=self.store_features
+                        )
 
                 if enabled:
                     self.admit_capture(("tick", graph_key))
