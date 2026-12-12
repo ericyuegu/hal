@@ -90,3 +90,6 @@ snapshots. Compare optimizer steps as well as rollout counts.
 with the pinned BC checkpoint and statistics. This preserves the action
 weights and initializes the new conditioning layers to zero. The arms hold
 the percentile at 0.5 and the KL coefficient at 10.
+
+The [December 12 study](2026-12-12/README.md) compares the proxy rerun,
+plain BC, KL penalties, reaction delays and opponent selection in gameplay.

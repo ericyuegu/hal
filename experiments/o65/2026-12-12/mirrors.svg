@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="535" viewBox="0 0 1060 535" role="img">
+  <title>Fox mirror behavior compared with ranked play</title>
+  <desc>H672 is closer to ranked than Fox1 on all six measures, but still smashes nearly twice as often.</desc>
+  <rect width="1060" height="535" fill="#fff" />
+  <text x="30" y="42" font-family="DejaVu Sans, sans-serif" font-size="27" font-weight="700" fill="#142939" text-anchor="start">How often Fox uses each option</text>
+  <text x="30" y="71" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="400" fill="#485e6e" text-anchor="start">Mirrors at delay 8 with both ports pooled. Counts are starts per active minute.</text>
+  <rect x="19" y="134" width="1022" height="55" fill="#f4f7f9" />
+  <text x="30" y="167" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="400" fill="#142939" text-anchor="start">Smashes</text>
+  <text x="723" y="167" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#9a4d14" text-anchor="middle">7.81</text>
+  <text x="818" y="167" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#4054ad" text-anchor="middle">3.57</text>
+  <text x="913" y="167" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="700" fill="#007764" text-anchor="middle">3.51</text>
+  <text x="1010" y="167" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#142939" text-anchor="middle">1.89</text>
+  <text x="30" y="223" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="400" fill="#142939" text-anchor="start">Straight approaches</text>
+  <text x="723" y="223" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#9a4d14" text-anchor="middle">18.62</text>
+  <text x="818" y="223" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#4054ad" text-anchor="middle">7.64</text>
+  <text x="913" y="223" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="700" fill="#007764" text-anchor="middle">6.29</text>
+  <text x="1010" y="223" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#142939" text-anchor="middle">5.51</text>
+  <rect x="19" y="246" width="1022" height="55" fill="#f4f7f9" />
+  <text x="30" y="279" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="400" fill="#142939" text-anchor="start">Shines</text>
+  <text x="723" y="279" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#9a4d14" text-anchor="middle">2.53</text>
+  <text x="818" y="279" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#4054ad" text-anchor="middle">6.70</text>
+  <text x="913" y="279" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="700" fill="#007764" text-anchor="middle">6.88</text>
+  <text x="1010" y="279" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#142939" text-anchor="middle">8.03</text>
+  <text x="30" y="335" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="400" fill="#142939" text-anchor="start">Aerials</text>
+  <text x="723" y="335" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#9a4d14" text-anchor="middle">6.51</text>
+  <text x="818" y="335" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#4054ad" text-anchor="middle">11.89</text>
+  <text x="913" y="335" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="700" fill="#007764" text-anchor="middle">16.23</text>
+  <text x="1010" y="335" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#142939" text-anchor="middle">18.18</text>
+  <rect x="19" y="358" width="1022" height="55" fill="#f4f7f9" />
+  <text x="30" y="391" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="400" fill="#142939" text-anchor="start">Shields</text>
+  <text x="723" y="391" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#9a4d14" text-anchor="middle">1.53</text>
+  <text x="818" y="391" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#4054ad" text-anchor="middle">2.81</text>
+  <text x="913" y="391" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="700" fill="#007764" text-anchor="middle">7.40</text>
+  <text x="1010" y="391" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#142939" text-anchor="middle">9.39</text>
+  <text x="30" y="447" font-family="DejaVu Sans, sans-serif" font-size="17" font-weight="400" fill="#142939" text-anchor="start">Grabs</text>
+  <text x="723" y="447" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#9a4d14" text-anchor="middle">0.62</text>
+  <text x="818" y="447" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#4054ad" text-anchor="middle">3.05</text>
+  <text x="913" y="447" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="700" fill="#007764" text-anchor="middle">4.02</text>
+  <text x="1010" y="447" font-family="DejaVu Sans, sans-serif" font-size="18" font-weight="400" fill="#142939" text-anchor="middle">3.55</text>
+  <circle cx="683" cy="109" r="5" fill="#9a4d14" />
+  <text x="723" y="115" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#9a4d14" text-anchor="middle">Fox1</text>
+  <rect x="773.5" y="104.5" width="9" height="9" fill="#4054ad" />
+  <text x="818" y="115" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#4054ad" text-anchor="middle">F1280</text>
+  <path d="M873 103 l6 6 -6 6 -6 -6 z" fill="#007764" />
+  <text x="913" y="115" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#007764" text-anchor="middle">H672</text>
+  <text x="1010" y="115" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="700" fill="#142939" text-anchor="middle">Ranked</text>
+  <line x1="242" y1="134" x2="242" y2="469" stroke="#d8e0e4" stroke-width="1" />
+  <text x="242" y="115" font-family="DejaVu Sans, sans-serif" font-size="15" font-weight="400" fill="#50626c" text-anchor="middle">0×</text>
+  <line x1="329" y1="134" x2="329" y2="469" stroke="#203e50" stroke-width="1.6" />
+  <text x="329" y="115" font-family="DejaVu Sans, sans-serif" font-size="15" font-weight="700" fill="#203e50" text-anchor="middle">Ranked</text>
+  <line x1="416" y1="134" x2="416" y2="469" stroke="#d8e0e4" stroke-width="1" />
+  <text x="416" y="115" font-family="DejaVu Sans, sans-serif" font-size="15" font-weight="400" fill="#50626c" text-anchor="middle">2×</text>
+  <line x1="503" y1="134" x2="503" y2="469" stroke="#d8e0e4" stroke-width="1" />
+  <text x="503" y="115" font-family="DejaVu Sans, sans-serif" font-size="15" font-weight="400" fill="#50626c" text-anchor="middle">3×</text>
+  <line x1="590" y1="134" x2="590" y2="469" stroke="#d8e0e4" stroke-width="1" />
+  <text x="590" y="115" font-family="DejaVu Sans, sans-serif" font-size="15" font-weight="400" fill="#50626c" text-anchor="middle">4×</text>
+  <circle cx="602.57" cy="148" r="5" fill="#9a4d14" />
+  <rect x="402.2" y="156.5" width="9" height="9" fill="#4054ad" />
+  <path d="M404.1 168 l6 6 -6 6 -6 -6 z" fill="#007764" />
+  <circle cx="535.9" cy="204" r="5" fill="#9a4d14" />
+  <rect x="358.07" y="212.5" width="9" height="9" fill="#4054ad" />
+  <path d="M341.22 224 l6 6 -6 6 -6 -6 z" fill="#007764" />
+  <circle cx="269.39" cy="260" r="5" fill="#9a4d14" />
+  <rect x="310.13" y="268.5" width="9" height="9" fill="#4054ad" />
+  <path d="M316.54 280 l6 6 -6 6 -6 -6 z" fill="#007764" />
+  <circle cx="273.13" cy="316" r="5" fill="#9a4d14" />
+  <rect x="294.41" y="324.5" width="9" height="9" fill="#4054ad" />
+  <path d="M319.66 336 l6 6 -6 6 -6 -6 z" fill="#007764" />
+  <circle cx="256.22" cy="372" r="5" fill="#9a4d14" />
+  <rect x="263.57" y="380.5" width="9" height="9" fill="#4054ad" />
+  <path d="M310.59 392 l6 6 -6 6 -6 -6 z" fill="#007764" />
+  <circle cx="257.09" cy="428" r="5" fill="#9a4d14" />
+  <rect x="312.26" y="436.5" width="9" height="9" fill="#4054ad" />
+  <path d="M340.55 448 l6 6 -6 6 -6 -6 z" fill="#007764" />
+  <text x="30" y="507" font-family="DejaVu Sans, sans-serif" font-size="16" font-weight="400" fill="#485e6e" text-anchor="start">Each bot played 48 games against itself. The ranked sample contains 234 human Fox mirrors.</text>
+</svg>
