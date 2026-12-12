@@ -41,6 +41,8 @@ ArmName = Literal[
     "plain18",
     "long8",
     "long8-pfsp",
+    "bc10",
+    "bc01",
 ]
 PLAIN_CHECKPOINT = Path("/o65-results/dec12-inputs/o62-start.pt")
 PLAIN_SHA256 = "bb448d6762351717d86f14a514307c375c2642169ef9117a52589c08772682a5"
@@ -68,6 +70,8 @@ class Arm:
     updates: int = 672
     percentile_alpha: float = 5
     percentile_beta: float = 1.3
+    seed: int = 65
+    plain_lambda: float = 10.0
 
 
 OLD = Arm("old")
@@ -100,6 +104,8 @@ ARMS = (
 
 
 FOX_ARMS = (
+    Arm("bc10", fox_delay=8, source="plain", seed=165, updates=1280),
+    Arm("bc01", fox_delay=8, source="plain", seed=165, updates=1280, plain_lambda=0.1),
     Arm("fox1-fixed", fox_delay=8, source="fox1", lane_layout="reference_only"),
     Arm("fox1-self", fox_delay=8, source="fox1"),
     Arm("d8-high", fox_delay=8, source="dense"),
@@ -211,7 +217,7 @@ def training_command(
         "--training.actor-microbatches",
         "4",
         "--training.seed",
-        "65",
+        str(treatment.seed) if treatment else "65",
         "--training.critic-warmup-updates",
         str(warmup),
         # The fixed advantage scale is measured during critic warmup.
@@ -258,7 +264,8 @@ def training_command(
     if source == "fox1":
         command.extend(("--fixed-percentile", "0.95", "--fixed-lambda", "0.1"))
     if source == "plain":
-        command.extend(("--fixed-percentile", "0.5", "--fixed-lambda", "10"))
+        assert treatment is not None
+        command.extend(("--fixed-percentile", "0.5", "--fixed-lambda", f"{treatment.plain_lambda:g}"))
     if compile_cache is not None:
         command.extend(("--compile-cache", str(compile_cache)))
     return command

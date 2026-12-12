@@ -238,3 +238,23 @@ def test_long_runs_change_only_duration_and_opponent_sampling() -> None:
             "--updates": "2304",
             "--training.league-selection": "pfsp" if name == "long8-pfsp" else "latest",
         }
+
+
+def test_long_plain_kl_comparison() -> None:
+    for name in ("bc10", "bc01"):
+        command = pilot.training_command(
+            Path("delivery"),
+            Path("train"),
+            tuple(range(16)),
+            matches=64,
+            groups=4,
+            updates=1280,
+            checkpoint_every=32,
+            warmup=32,
+            arm=name,
+        )
+        assert flag_values(command) == flag_values(arm_command("plain8")) | {
+            "--training.seed": "165",
+            "--updates": "1280",
+            "--fixed-lambda": "0.1" if name == "bc01" else "10",
+        }

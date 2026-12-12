@@ -440,7 +440,7 @@ def run_child(request: Request, output: Path, started: float) -> int:
         if is_pilot
         else "unchanged o65-dense trainer at 1024 active matches",
         "invariants": (
-            "seed 65, simulator, optimizer, 16 shards, 16 decisions per window; "
+            f"seed {pilot.get_arm(request.arm).seed if request.arm else 65}, simulator, optimizer, 16 shards, 16 decisions per window; "
             + (
                 "four groups, 512 windows per step"
                 if is_pilot
