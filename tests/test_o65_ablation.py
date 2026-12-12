@@ -258,3 +258,26 @@ def test_long_plain_kl_comparison() -> None:
             "--updates": "1280",
             "--fixed-lambda": "0.1" if name == "bc01" else "10",
         }
+
+
+@pytest.mark.parametrize(
+    "arm,delay,coefficient", [("short1", 8, 1), ("slow1", 18, 1), ("slow01", 18, 0.1), ("slow10", 18, 10)]
+)
+def test_kl_timing_arms(arm: pilot.ArmName, delay: int, coefficient: float) -> None:
+    argv = pilot.training_command(
+        Path("delivery"),
+        Path("train"),
+        tuple(range(16)),
+        matches=64,
+        groups=4,
+        updates=512,
+        checkpoint_every=32,
+        warmup=32,
+        arm=arm,
+    )
+    assert flag_values(argv) == flag_values(arm_command("plain8")) | {
+        "--training.seed": "165",
+        "--updates": "512",
+        "--fixed-delay": str(delay),
+        "--fixed-lambda": f"{coefficient:g}",
+    }

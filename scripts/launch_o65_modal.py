@@ -200,7 +200,9 @@ class Request:
             if self.mode == "pilot"
             else (ABLATION_TIMEOUT_SECONDS if self.mode == "ablation" else 6600)
         )
-        if self.arm is not None and pilot.get_arm(self.arm).updates > 672:
+        if self.arm is not None and (
+            pilot.get_arm(self.arm).updates > 672 or pilot.get_arm(self.arm).source == "plain"
+        ):
             max_timeout = PILOT_TIMEOUT_SECONDS
         if type(self.timeout_seconds) is not int or not MIN_TIMEOUT_SECONDS <= self.timeout_seconds <= max_timeout:
             raise ValueError(f"timeout must be {MIN_TIMEOUT_SECONDS}..{max_timeout} seconds for {self.mode}")

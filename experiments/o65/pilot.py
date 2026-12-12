@@ -43,6 +43,10 @@ ArmName = Literal[
     "long8-pfsp",
     "bc10",
     "bc01",
+    "short1",
+    "slow1",
+    "slow01",
+    "slow10",
 ]
 PLAIN_CHECKPOINT = Path("/o65-results/dec12-inputs/o62-start.pt")
 PLAIN_SHA256 = "bb448d6762351717d86f14a514307c375c2642169ef9117a52589c08772682a5"
@@ -104,6 +108,10 @@ ARMS = (
 
 
 FOX_ARMS = (
+    Arm("short1", fox_delay=8, source="plain", seed=165, updates=512, plain_lambda=1),
+    Arm("slow1", fox_delay=18, source="plain", seed=165, updates=512, plain_lambda=1),
+    Arm("slow01", fox_delay=18, source="plain", seed=165, updates=512, plain_lambda=0.1),
+    Arm("slow10", fox_delay=18, source="plain", seed=165, updates=512, plain_lambda=10),
     Arm("bc10", fox_delay=8, source="plain", seed=165, updates=1280),
     Arm("bc01", fox_delay=8, source="plain", seed=165, updates=1280, plain_lambda=0.1),
     Arm("fox1-fixed", fox_delay=8, source="fox1", lane_layout="reference_only"),
