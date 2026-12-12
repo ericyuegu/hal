@@ -43,6 +43,9 @@ ArmName = Literal[
     "long8-pfsp",
     "bc10",
     "bc01",
+    "again",
+    "dense50",
+    "dense95",
     "short1",
     "slow1",
     "slow01",
@@ -108,6 +111,9 @@ ARMS = (
 
 
 FOX_ARMS = (
+    Arm("again", fox_delay=8, source="plain", updates=512, plain_lambda=0.1),
+    Arm("dense50", fox_delay=8, source="dense", updates=512, plain_lambda=0.1),
+    Arm("dense95", fox_delay=8, source="dense", updates=512, plain_lambda=0.1),
     Arm("short1", fox_delay=8, source="plain", seed=165, updates=512, plain_lambda=1),
     Arm("slow1", fox_delay=18, source="plain", seed=165, updates=512, plain_lambda=1),
     Arm("slow01", fox_delay=18, source="plain", seed=165, updates=512, plain_lambda=0.1),
@@ -271,6 +277,8 @@ def training_command(
         command.extend(("--fixed-delay", str(delay), "--matchup", "1", "1", "--training.actor-lr", "3e-5"))
     if source == "fox1":
         command.extend(("--fixed-percentile", "0.95", "--fixed-lambda", "0.1"))
+    if arm in ("dense50", "dense95"):
+        command.extend(("--fixed-percentile", "0.95" if arm == "dense95" else "0.5", "--fixed-lambda", "0.1"))
     if source == "plain":
         assert treatment is not None
         command.extend(("--fixed-percentile", "0.5", "--fixed-lambda", f"{treatment.plain_lambda:g}"))
