@@ -200,6 +200,8 @@ class Request:
             if self.mode == "pilot"
             else (ABLATION_TIMEOUT_SECONDS if self.mode == "ablation" else 6600)
         )
+        if self.arm is not None and pilot.get_arm(self.arm).updates > 672:
+            max_timeout = PILOT_TIMEOUT_SECONDS
         if type(self.timeout_seconds) is not int or not MIN_TIMEOUT_SECONDS <= self.timeout_seconds <= max_timeout:
             raise ValueError(f"timeout must be {MIN_TIMEOUT_SECONDS}..{max_timeout} seconds for {self.mode}")
         if (
@@ -434,11 +436,11 @@ def run_child(request: Request, output: Path, started: float) -> int:
         "treatment": dataclasses.asdict(pilot.get_arm(request.arm))
         if request.arm is not None
         else f"mode={request.mode}, active_matches={request.matches}; pilot: 512 windows, Beta u and pretraining identity prior",
-        "control": "hash-pinned O63 with matched episode sampling"
+        "control": "frozen starting policy with matched episode sampling"
         if is_pilot
         else "unchanged o65-dense trainer at 1024 active matches",
         "invariants": (
-            "seed 65, proxy, simulator, D/R, optimizer, 16 shards, 16 decisions per window; "
+            "seed 65, simulator, optimizer, 16 shards, 16 decisions per window; "
             + (
                 "four groups, 512 windows per step"
                 if is_pilot
@@ -816,7 +818,7 @@ def launch_ablation(args: Args, budget: Path) -> None:
             tuple(range(16)),
             matches=64,
             groups=4,
-            updates=672,
+            updates=pilot.get_arm(request.arm).updates if request.arm else 672,
             checkpoint_every=32,
             warmup=32,
             compile_cache=ablation_compile_cache(request.name),
