@@ -156,17 +156,47 @@ def prepare(msl: Path, root: Path, checkpoint: Path, output: Path, manifest_path
     (output / "SHA256SUMS").write_text(f"{source_hash}  msl-source.tar\n{inputs_hash}  inputs.tar\n")
 
 
-def verify_source(msl: Path, expected_commit: str, expected_sha256: str, archive: Path) -> None:
+def verify_source(
+    msl: Path,
+    expected_commit: str,
+    expected_sha256: str,
+    archive: Path | None = None,
+    *,
+    write_archive: bool = False,
+) -> None:
     commit = subprocess.check_output(["git", "-C", str(msl), "rev-parse", "HEAD"], text=True).strip()
     if commit != expected_commit:
         raise ValueError("cloned MSL commit mismatch")
     if subprocess.check_output(["git", "-C", str(msl), "status", "--porcelain", "--untracked-files=no"]):
         raise ValueError("MSL tracked source is dirty")
-    subprocess.run(
-        ["git", "-C", str(msl), "archive", "--format=tar", f"--output={archive.resolve()}", commit], check=True
+    hasher = hashlib.sha256()
+    process = subprocess.Popen(
+        ["git", "-C", str(msl), "archive", "--format=tar", commit],
+        stdout=subprocess.PIPE,
     )
-    if sha256(archive) != expected_sha256:
-        raise ValueError("cloned MSL source archive mismatch")
+    assert process.stdout is not None
+    temporary = archive.with_name(f".{archive.name}.partial") if write_archive and archive is not None else None
+    try:
+        target = temporary.open("wb") if temporary is not None else None
+        try:
+            while chunk := process.stdout.read(1 << 20):
+                hasher.update(chunk)
+                if target is not None:
+                    target.write(chunk)
+        finally:
+            if target is not None:
+                target.close()
+        if process.wait() != 0:
+            raise subprocess.CalledProcessError(process.returncode, process.args)
+        if hasher.hexdigest() != expected_sha256:
+            raise ValueError("cloned MSL source archive mismatch")
+        if temporary is not None and archive is not None:
+            temporary.replace(archive)
+        elif archive is not None and archive.is_file() and sha256(archive) != expected_sha256:
+            raise ValueError("persisted MSL source archive mismatch")
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def install(manifest_path: Path, root: Path, output: Path, local_payloads: Path | None = None) -> None:
@@ -190,24 +220,14 @@ def install(manifest_path: Path, root: Path, output: Path, local_payloads: Path 
             # A hard link keeps local validation read-only and avoids another checkpoint copy.
             path.hardlink_to(local_payloads / name)
         verify_blob(path, blob)
+    msl_dir = output / "msl"
+    subprocess.run(["git", "init", "--quiet", str(msl_dir)], check=True)
+    subprocess.run(["git", "-C", str(msl_dir), "remote", "add", "origin", manifest.msl_repository], check=True)
     subprocess.run(
-        [
-            "git",
-            "clone",
-            "--quiet",
-            "--no-checkout",
-            "--single-branch",
-            "--branch",
-            "o65-hal-parity",
-            manifest.msl_repository,
-            str(output / "msl"),
-        ],
-        check=True,
+        ["git", "-C", str(msl_dir), "fetch", "--quiet", "--depth=1", "origin", manifest.msl_commit], check=True
     )
-    subprocess.run(
-        ["git", "-C", str(output / "msl"), "checkout", "--quiet", "--detach", manifest.msl_commit], check=True
-    )
-    verify_source(output / "msl", manifest.msl_commit, manifest.source_sha256, cache / "msl-source.tar")
+    subprocess.run(["git", "-C", str(msl_dir), "checkout", "--quiet", "--detach", "FETCH_HEAD"], check=True)
+    verify_source(msl_dir, manifest.msl_commit, manifest.source_sha256, cache / "msl-source.tar", write_archive=True)
     extract(cache / "inputs.tar", output / "inputs")
     stats = output / "inputs/hal" / STATS_PATH
     data = output / "inputs/msl/data"

@@ -271,30 +271,6 @@ def test_replay_keeps_decoder_state_detached(kind: CriticKind, depth: int) -> No
     assert not output.features.decoder_WKt.requires_grad
 
 
-def test_default_critic_resumes_v11_checkpoint(tmp_path: Path) -> None:
-    from test_065_loop import trainer
-
-    run = trainer(groups=1)
-    run.run_update()
-    snapshot = exp.capture_checkpoint(run, PROVENANCE)
-    state = dict(snapshot.state)
-    state.pop("critic")
-    state["version"] = 11
-    manifest = {
-        **snapshot.manifest,
-        "format": "hal.o65.training.v11",
-        "version": 11,
-        "configuration_sha256": exp._configuration_digest(run, legacy_critic=True),
-    }
-    path = exp.write_checkpoint(dataclasses.replace(snapshot, state=state, manifest=manifest), tmp_path)
-    restored = trainer(groups=1)
-    exp.restore_checkpoint(restored, path, PROVENANCE)
-    first, _ = run.run_update()
-    second, _ = restored.run_update()
-    assert exp._batch_hash(first) == exp._batch_hash(second)
-    assert exp._state_hash(run.policy.model.state_dict()) == exp._state_hash(restored.policy.model.state_dict())
-
-
 def test_v3_evaluation_checkpoint_keeps_its_policy_identity(tmp_path: Path) -> None:
     path = tmp_path / "actor.pt"
     save_evaluation_checkpoint(

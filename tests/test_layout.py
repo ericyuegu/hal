@@ -50,6 +50,7 @@ def test_maintained_code_imports_only_public_hal_names() -> None:
         *(_ROOT / "hal").rglob("*.py"),
         *(_ROOT / "scripts").rglob("*.py"),
         *_maintained_experiments(),
+        *(_ROOT / "experiments" / "o65").glob("*.py"),
     ]
     for path in paths:
         tree = ast.parse(path.read_text(), filename=str(path))
@@ -71,7 +72,19 @@ def test_simulation_does_not_import_torch() -> None:
 
 def test_maintained_experiments_do_not_compose_other_experiments() -> None:
     paths = _maintained_experiments()
-    assert _invalid_imports(paths, "experiments") == {}
+    cross_experiment: dict[str, list[str]] = {}
+    for path in paths:
+        own_package = f"experiments.o{int(path.name[:3])}"
+        names = sorted(
+            name
+            for name in _imports(path)
+            if (name == "experiments" or name.startswith("experiments."))
+            and name != own_package
+            and not name.startswith(f"{own_package}.")
+        )
+        if names:
+            cross_experiment[str(path.relative_to(_ROOT))] = names
+    assert cross_experiment == {}
     assert _invalid_imports(paths, "importlib") == {}
     for path in paths:
         tree = ast.parse(path.read_text(), filename=str(path))

@@ -87,7 +87,10 @@ def test_ablation_dry_run_prints_and_writes_all_full_argv_without_modal(
     for name in ("App", "Secret", "Volume", "FunctionCall"):
         monkeypatch.setattr(launcher.modal, name, Mock(side_effect=AssertionError("dry run contacted Modal")))
     monkeypatch.setattr(launcher, "build_image", Mock(side_effect=AssertionError("dry run built a Modal image")))
-    launcher.main(launcher.Args(mode="ablation", sweep="collapse", output=tmp_path, dry_run=True))
+    launcher.launch_ablation(
+        launcher.Args(mode="ablation", sweep="collapse", output=tmp_path, dry_run=True),
+        tmp_path / "budget.jsonl",
+    )
     output = capsys.readouterr().out
     plan = json.loads((tmp_path / "collapse-dry-run.json").read_text())
     assert len(plan["arms"]) == len(pilot.ARMS)

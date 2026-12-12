@@ -68,8 +68,8 @@ def write_boundary(directory: Path, update: int) -> Path:
     path.write_text(
         json.dumps(
             {
-                "format": "hal.o65.training.v8",
-                "version": 8,
+                "format": "hal.o65.training.v13",
+                "version": 13,
                 "experiment": "065_selfplay_ppo",
                 "update": update,
                 "configuration_sha256": "c" * 64,
@@ -475,31 +475,6 @@ def test_checkpoint_worker_serializes_publication_before_next_capture(
             publisher.close()
     if not fail:
         assert _MODULE.latest_checkpoint(destination / "train/checkpoints").name == "update-00000002.json"
-
-
-def test_learner_resume_command_and_metric_history(tmp_path: Path) -> None:
-    path = tmp_path / "source/metrics.jsonl"
-    path.parent.mkdir()
-    path.write_text('{"global_step":255}\n{"global_step":256}\n{"global_step":257}\n{"global_')
-    target = tmp_path / "metrics.jsonl"
-    _MODULE.inherit_metrics(path, target, 256)
-    assert target.read_text() == '{"global_step":255}\n{"global_step":256}\n'
-    command = _MODULE.training_command(
-        tmp_path / "delivery",
-        tmp_path / "new/train",
-        tuple(range(16)),
-        matches=64,
-        groups=4,
-        updates=2000,
-        checkpoint_every=32,
-        warmup=32,
-        resume_learner=tmp_path / "source/checkpoints/update-00000256.json",
-    )
-    assert command[command.index("--resume-learner") + 1] == str(tmp_path / "source/checkpoints/update-00000256.json")
-    assert command[command.index("--training.advantage-scale") + 1] == "warmup"
-    path.write_text('{"global_step":255}\n')
-    with pytest.raises(ValueError, match="metric history"):
-        _MODULE.inherit_metrics(path, target, 256)
 
 
 def test_publication_client_retries_a_transient_r2_internal_error(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,4 +1,4 @@
-"""Run bounded O65 smoke and profiling jobs on one Modal RTX PRO 6000."""
+"""Run bounded O65 smoke, pilot, and ablation jobs on one Modal RTX PRO 6000."""
 
 import dataclasses
 import fcntl
@@ -51,7 +51,8 @@ PILOT_MAX_USD = 50.0
 BUDGET_FORMAT = "hal.o65.modal-budget.v1"
 RESULT_FORMAT = "hal.o65.modal-result.v1"
 MODAL_SDK = "1.5.3"
-ABLATION_TIMEOUT_SECONDS = 12600
+MIN_TIMEOUT_SECONDS = 180
+ABLATION_TIMEOUT_SECONDS = 10800
 ABLATION_MAX_USD = 90.0
 ABLATION_BUDGET_FORMAT = "hal.o65.modal-ablation-budget.v1"
 
@@ -66,11 +67,10 @@ def validate_name(name: str) -> None:
         raise ValueError("invalid Modal run name")
 
 
-def reserved_seconds(path: Path) -> float:
-    if not path.exists():
-        return 0.0
+def _read_reserved_seconds(log: TextIO) -> float:
+    log.seek(0)
     total = 0.0
-    for line in path.read_text().splitlines():
+    for line in log:
         raw = json.loads(line)
         if (
             not isinstance(raw, dict)
@@ -91,12 +91,61 @@ def reserved_seconds(path: Path) -> float:
     return total
 
 
+def reserved_seconds(path: Path) -> float:
+    if not path.exists():
+        return 0.0
+    with path.open("r") as log:
+        fcntl.flock(log, fcntl.LOCK_SH)
+        return _read_reserved_seconds(log)
+
+
 def record_budget(path: Path, name: str, seconds: float, reason: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as log:
+        fcntl.flock(log, fcntl.LOCK_EX)
         log.write(
             json.dumps({"format": BUDGET_FORMAT, "name": name, "reserved_gpu_seconds": seconds, "reason": reason})
             + "\n"
         )
+        log.flush()
+        os.fsync(log.fileno())
+
+
+def reserve_single_budget(
+    path: Path,
+    name: str,
+    allowance: float,
+    *,
+    max_seconds: float,
+    max_usd: float,
+    dry_run: bool,
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    mode = "r" if dry_run else "a+"
+    if dry_run and not path.exists():
+        if allowance > max_seconds or allowance * compute_rate() + BUILD_RESERVE_USD > max_usd:
+            raise ValueError("O65 Modal time or cost budget exhausted")
+        return
+    with path.open(mode) as log:
+        fcntl.flock(log, fcntl.LOCK_SH if dry_run else fcntl.LOCK_EX)
+        reserved = _read_reserved_seconds(log) + allowance
+        if reserved > max_seconds or reserved * compute_rate() + BUILD_RESERVE_USD > max_usd:
+            raise ValueError("O65 Modal time or cost budget exhausted")
+        if not dry_run:
+            log.seek(0, os.SEEK_END)
+            log.write(
+                json.dumps(
+                    {
+                        "format": BUDGET_FORMAT,
+                        "name": name,
+                        "reserved_gpu_seconds": allowance,
+                        "reason": "full timeout plus startup and teardown allowance",
+                    }
+                )
+                + "\n"
+            )
+            log.flush()
+            os.fsync(log.fileno())
 
 
 def result_seconds(path: Path, exit_code: int) -> float:
@@ -121,11 +170,10 @@ def result_seconds(path: Path, exit_code: int) -> float:
 class Request:
     name: str
     git_sha: str
-    mode: Literal["smoke", "profile", "pilot", "ablation"] = "profile"
+    mode: Literal["smoke", "pilot", "ablation"] = "pilot"
     matches: int = 1024
     timeout_seconds: int = 1800
     created_unix: float = dataclasses.field(default_factory=time.time)
-    resume_learner: str | None = None
     arm: pilot.ArmName | None = None
     sweep: str | None = None
 
@@ -140,27 +188,20 @@ class Request:
                 raise ValueError("ablation run name must be <sweep>-<arm>")
         elif self.arm is not None or self.sweep is not None:
             raise ValueError("arm and sweep are only supported for ablation")
-        if self.resume_learner is not None:
-            path = Path(self.resume_learner)
-            if self.mode != "pilot" or path.is_absolute() or ".." in path.parts or path.name != "update-00000256.json":
-                raise ValueError("learner resume needs a relative update-256 path on the pilot volume")
-            if path.parts[0] == self.name:
-                raise ValueError("learner resume must use a new run name")
         if re.fullmatch(r"[0-9a-f]{40}", self.git_sha) is None:
             raise ValueError("expected a full published HAL Git SHA")
-        if self.mode not in ("smoke", "profile", "pilot", "ablation"):
+        if self.mode not in ("smoke", "pilot", "ablation"):
             raise ValueError("unsupported run mode")
-        allowed = (16,) if self.mode == "smoke" else (256, 1024, 2048, 4096)
-        if self.mode in ("pilot", "ablation"):
-            allowed = (1024,)
+        allowed = (16,) if self.mode == "smoke" else (1024,)
         if type(self.matches) is not int or self.matches not in allowed:
             raise ValueError(f"{self.mode} matches must be one of {allowed}")
-        if type(self.timeout_seconds) is not int or not 60 <= self.timeout_seconds <= (
+        max_timeout = (
             PILOT_TIMEOUT_SECONDS
             if self.mode == "pilot"
             else (ABLATION_TIMEOUT_SECONDS if self.mode == "ablation" else 6600)
-        ):
-            raise ValueError(f"timeout must be 60..6600 seconds (pilot: at most {PILOT_TIMEOUT_SECONDS})")
+        )
+        if type(self.timeout_seconds) is not int or not MIN_TIMEOUT_SECONDS <= self.timeout_seconds <= max_timeout:
+            raise ValueError(f"timeout must be {MIN_TIMEOUT_SECONDS}..{max_timeout} seconds for {self.mode}")
         if (
             type(self.created_unix) not in (int, float)
             or not math.isfinite(self.created_unix)
@@ -207,6 +248,7 @@ def command(request: Request, cpus: tuple[int, ...]) -> list[str]:
     if len(cpus) != 16 or len(set(cpus)) != 16:
         raise ValueError("O65 requires 16 distinct shard CPUs")
     delivery = REMOTE_ROOT / "delivery"
+    cache = ablation_compile_cache(request.name)
     if request.mode in ("pilot", "ablation"):
         argv = [
             "/opt/venv/bin/python",
@@ -218,7 +260,7 @@ def command(request: Request, cpus: tuple[int, ...]) -> list[str]:
             "--cpus",
             *(str(cpu) for cpu in cpus),
             "--compile-cache",
-            str(ablation_compile_cache(request.name) if request.mode == "ablation" else RESULTS / "compile-cache"),
+            str(cache),
             "--resume",
             "--checkpoint-retention",
             "compact",
@@ -231,13 +273,11 @@ def command(request: Request, cpus: tuple[int, ...]) -> list[str]:
         ]
         if request.arm is not None:
             argv.extend(("--arm", request.arm, "--sweep", str(request.sweep)))
-        if request.resume_learner is not None:
-            argv.extend(("--resume-learner", str(RESULTS / request.resume_learner)))
         return argv
-    argv = [
+    return [
         "/opt/venv/bin/python",
         "experiments/065_selfplay_ppo.py",
-        "train" if request.mode == "smoke" else "profile",
+        "train",
         "--checkpoint",
         str(delivery / "payloads/final.pt"),
         "--data-dir",
@@ -245,32 +285,24 @@ def command(request: Request, cpus: tuple[int, ...]) -> list[str]:
         "--sampler",
         "experiments/o65/pilot-sampler.json",
         "--output",
-        str(WORK / request.name / "profile"),
+        str(WORK / request.name / "smoke"),
         "--cpus",
-        *(str(cpu) for cpu in (cpus[:4] if request.mode == "smoke" else cpus)),
+        *(str(cpu) for cpu in cpus[:4]),
         "--matches-per-shard",
-        str(request.matches // (4 if request.mode == "smoke" else 16)),
+        str(request.matches // 4),
         "--groups",
         "1",
         "--compile-cache",
-        str(RESULTS / "compile-cache"),
+        str(cache),
+        "--updates",
+        "1",
+        "--training.critic-warmup-updates",
+        "0",
+        "--training.advantage-scale",
+        "batch",
+        "--training.windows-per-step",
+        "32",
     ]
-    if request.mode == "profile":
-        argv.extend(("--warm-updates", "1"))
-    if request.mode == "smoke":
-        argv.extend(
-            (
-                "--updates",
-                "1",
-                "--training.critic-warmup-updates",
-                "0",
-                "--training.advantage-scale",
-                "batch",
-                "--training.windows-per-step",
-                "32",
-            )
-        )
-    return argv
 
 
 def select_cpus(allowed: set[int]) -> tuple[int, ...]:
@@ -296,24 +328,30 @@ def run_remote(request: Request) -> int:
     try:
         if request.mode in ("pilot", "ablation") and (output / "pilot").is_dir():
             stage_results(output / "pilot", local / "pilot")
-        if request.mode == "ablation":
-            ablation_compile_cache(request.name).mkdir()
+        ablation_compile_cache(request.name).mkdir()
         code = run_child(request, local, deadline_start)
         return code
     finally:
         # Only the publisher may replace the pilot resume tree. A failed trainer
         # can have newer local checkpoints which were never published.
-        stage_results(local, output / "last-attempt" if request.mode in ("pilot", "ablation") else output)
+        stage_target = output / "last-attempt" if request.mode in ("pilot", "ablation") else output
+        if request.mode in ("pilot", "ablation") and stage_target.exists():
+            shutil.rmtree(stage_target)
+        stage_results(local, stage_target)
+        finished = max(deadline_start, time.time())
+        elapsed = (
+            max(0.0, finished - deadline_start)
+            if request.mode == "ablation"
+            else max(0.0, time.perf_counter() - started_clock)
+        )
         (output / "result.json").write_text(
             json.dumps(
                 {
                     "format": RESULT_FORMAT,
                     "exit_code": code,
                     "started_unix": deadline_start,
-                    "finished_unix": time.time(),
-                    "elapsed_seconds": time.time() - deadline_start
-                    if request.mode == "ablation"
-                    else time.perf_counter() - started_clock,
+                    "finished_unix": finished,
+                    "elapsed_seconds": elapsed,
                 },
                 indent=2,
             )
@@ -445,7 +483,7 @@ def run_pilot_child(argv: list[str], env: dict[str, str], log: TextIO, timeout: 
 
 
 def pilot_estimate() -> dict[str, object]:
-    rate = GPU_USD_SECOND + CPU_CORES * CPU_USD_SECOND + (MEMORY_MIB / 1024) * MEMORY_USD_GIB_SECOND
+    rate = compute_rate()
     # Preserve model work: larger steps only save repeated step/optimizer overhead.
     seconds = (11.4 - (6.703817 - 4.246) - 1.2, 11.4 - (6.703817 - 4.500) - 0.6)
     return {
@@ -566,6 +604,30 @@ def budget_line(name: str, seconds: float, action: Literal["reserve", "settle"])
     return json.dumps({"format": ABLATION_BUDGET_FORMAT, "name": name, "seconds": seconds, "action": action}) + "\n"
 
 
+def _validate_ablation_budget(balances: dict[str, AblationBalance], requests: tuple[Request, ...]) -> None:
+    names = [request.name for request in requests]
+    if set(names).intersection(balances):
+        raise ValueError("ablation run already reserved; collect it or use a new sweep")
+    seconds = sum(balance.reserved if balance.charged is None else balance.charged for balance in balances.values())
+    seconds += sum(request.timeout_seconds + 360 for request in requests)
+    if seconds * compute_rate() + BUILD_RESERVE_USD > ABLATION_MAX_USD:
+        raise ValueError(f"O65 ablation ${ABLATION_MAX_USD:.0f} budget exhausted")
+
+
+def check_ablation_budget(path: Path, requests: tuple[Request, ...]) -> None:
+    if not requests or any(request.mode != "ablation" for request in requests):
+        raise ValueError("reserve requires ablation arms")
+    names = [request.name for request in requests]
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate ablation reservations")
+    if not path.exists():
+        _validate_ablation_budget({}, requests)
+        return
+    with path.open("r") as log:
+        fcntl.flock(log, fcntl.LOCK_SH)
+        _validate_ablation_budget(read_ablation_budget(log), requests)
+
+
 def reserve_ablation(path: Path, requests: tuple[Request, ...]) -> None:
     if not requests or any(request.mode != "ablation" for request in requests):
         raise ValueError("reserve requires ablation arms")
@@ -576,14 +638,7 @@ def reserve_ablation(path: Path, requests: tuple[Request, ...]) -> None:
     with path.open("a+") as log:
         fcntl.flock(log, fcntl.LOCK_EX)
         balances = read_ablation_budget(log)
-        if set(names).intersection(balances):
-            raise ValueError("ablation run already reserved; collect it or use a new sweep")
-        seconds = sum(
-            balance.reserved if balance.charged is None else balance.charged for balance in balances.values()
-        )
-        seconds += sum(request.timeout_seconds + 360 for request in requests)
-        if seconds * compute_rate() + BUILD_RESERVE_USD > ABLATION_MAX_USD:
-            raise ValueError(f"O65 ablation ${ABLATION_MAX_USD:.0f} budget exhausted")
+        _validate_ablation_budget(balances, requests)
         # A single locked write reserves every arm before any call can spawn.
         log.write("".join(budget_line(request.name, request.timeout_seconds + 360, "reserve") for request in requests))
         log.flush()
@@ -631,7 +686,6 @@ def read_ablation_plan(path: Path, sweep: str) -> tuple[Request, ...]:
             matches=row["matches"],
             timeout_seconds=row["timeout_seconds"],
             created_unix=row["created_unix"],
-            resume_learner=row["resume_learner"],
             arm=row["arm"],
             sweep=row["sweep"],
         )
@@ -661,43 +715,67 @@ def collect_ablation(sweep: str, output: Path, budget: Path) -> None:
             or not record["call_id"]
         ):
             raise ValueError("invalid ablation call identity")
-        call = modal.FunctionCall.from_id(record["call_id"])
         code: int | None = None
         try:
-            code = call.get()
-        except (modal.exception.Error, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            # One failed remote arm must not prevent collection of the other arms.
-            failures.append(f"{request.name}: {error}")
-        download(request.name, output)
-        directory = output / request.name
-        directory.mkdir(parents=True, exist_ok=True)
-        result = directory / "result.json"
-        if result.is_file():
-            if code is None:
-                code = json.loads(result.read_text())["exit_code"]
-            elapsed = result_seconds(result, code)
-        elif code is None:
-            # Without a duration record, retain the full failed-call reservation.
-            elapsed = float(request.timeout_seconds + 360)
-        else:
-            raise ValueError(f"missing result duration for {request.name}")
-        write_checksums(directory)
-        settle_ablation(budget, request.name, elapsed)
-        if code:
-            failures.append(f"{request.name}: exited {code}")
-        print(f"Collected {request.name}: {directory}", flush=True)
+            call = modal.FunctionCall.from_id(record["call_id"])
+            try:
+                code = call.get()
+            except (modal.exception.Error, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                # One failed remote arm must not prevent collection of the other arms.
+                failures.append(f"{request.name}: {error}")
+            download(request.name, output)
+            directory = output / request.name
+            directory.mkdir(parents=True, exist_ok=True)
+            result = directory / "result.json"
+            if result.is_file():
+                if code is None:
+                    code = json.loads(result.read_text())["exit_code"]
+                elapsed = result_seconds(result, code)
+            elif code is None:
+                # Without a duration record, retain the full failed-call reservation.
+                elapsed = float(request.timeout_seconds + 360)
+            else:
+                raise ValueError(f"missing result duration for {request.name}")
+            write_checksums(directory)
+            settle_ablation(budget, request.name, elapsed)
+            if code:
+                failures.append(f"{request.name}: exited {code}")
+            print(f"Collected {request.name}: {directory}", flush=True)
+        except (
+            modal.exception.Error,
+            OSError,
+            ValueError,
+            RuntimeError,
+            subprocess.SubprocessError,
+            KeyError,
+            json.JSONDecodeError,
+        ) as error:
+            failures.append(f"{request.name}: collection error: {error}")
     if failures:
         raise SystemExit("\n".join(failures))
 
 
+def _checked_git_sha(*, dry_run: bool) -> str:
+    if not dry_run and subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
+        raise ValueError("commit changes before launching published source")
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if not dry_run:
+        branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=ROOT, text=True).strip()
+        published = subprocess.check_output(
+            ["git", "ls-remote", "origin", f"refs/heads/{branch}"], cwd=ROOT, text=True
+        )
+        if published.split()[:1] != [sha]:
+            raise ValueError(f"push {branch} HEAD before launching")
+    return sha
+
+
 @dataclasses.dataclass(frozen=True, slots=True)
 class Args:
-    mode: Literal["smoke", "profile", "pilot", "download", "ablation", "collect"] = "profile"
+    mode: Literal["smoke", "pilot", "download", "ablation", "collect"] = "pilot"
     name: str | None = None
     matches: int = 1024
     timeout_seconds: int | None = None
     dry_run: bool = False
-    resume_learner: str | None = None
     secret: str = "hal"
     output: Path = Path("runs/modal")
     sweep: str | None = None
@@ -712,18 +790,9 @@ def launch_ablation(args: Args, budget: Path) -> None:
         raise ValueError("ablation requires distinct arms")
     for name in args.arms:
         pilot.get_arm(name)
-    if args.name is not None or args.resume_learner is not None:
+    if args.name is not None:
         raise ValueError("ablation uses sweep-arm names and the fixed bootstrap")
-    if not args.dry_run and subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
-        raise ValueError("commit changes before launching published source")
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if not args.dry_run:
-        branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=ROOT, text=True).strip()
-        published = subprocess.check_output(
-            ["git", "ls-remote", "origin", f"refs/heads/{branch}"], cwd=ROOT, text=True
-        )
-        if published.split()[:1] != [sha]:
-            raise ValueError(f"push {branch} HEAD before launching")
+    sha = _checked_git_sha(dry_run=args.dry_run)
     requests = tuple(
         Request(
             f"{args.sweep}-{arm}",
@@ -736,6 +805,7 @@ def launch_ablation(args: Args, budget: Path) -> None:
         )
         for arm in args.arms
     )
+    check_ablation_budget(budget, requests)
     plans = []
     for request in requests:
         pilot_argv = command(request, tuple(range(16)))
@@ -751,9 +821,9 @@ def launch_ablation(args: Args, budget: Path) -> None:
             warmup=32,
             compile_cache=ablation_compile_cache(request.name),
             arm=request.arm,
+            root=REMOTE_ROOT,
+            python="/opt/venv/bin/python",
         )
-        trainer_argv[0:2] = ["/opt/venv/bin/python", str(REMOTE_ROOT / "experiments/065_selfplay_ppo.py")]
-        trainer_argv[trainer_argv.index("--sampler") + 1] = str(REMOTE_ROOT / "experiments/o65/pilot-sampler.json")
         trainer_argv.extend(("--wandb-project", "hal-o65"))
         trainer_argv.extend(pilot.publication_arguments(pilot_args, pilot_args.output))
         plans.append({"request": dataclasses.asdict(request), "command": pilot_argv, "trainer_argv": trainer_argv})
@@ -823,16 +893,7 @@ def main(args: Args) -> None:
             raise ValueError("download requires a run name")
         download(args.name, args.output)
         return
-    if not args.dry_run and subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT):
-        raise ValueError("commit changes before launching published source")
-    branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=ROOT, text=True).strip()
-    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    if not args.dry_run:
-        published = subprocess.check_output(
-            ["git", "ls-remote", "origin", f"refs/heads/{branch}"], cwd=ROOT, text=True
-        )
-        if published.split()[:1] != [sha]:
-            raise ValueError(f"push {branch} HEAD before launching")
+    sha = _checked_git_sha(dry_run=args.dry_run)
     name = args.name or f"{args.mode}-{args.matches}-{datetime.now(UTC):%Y%m%d-%H%M%S}"
     request = Request(
         name,
@@ -842,20 +903,15 @@ def main(args: Args) -> None:
         args.timeout_seconds
         if args.timeout_seconds is not None
         else (PILOT_TIMEOUT_SECONDS if args.mode == "pilot" else 1800),
-        resume_learner=args.resume_learner,
     )
     args.output.mkdir(parents=True, exist_ok=True)
     budget = ROOT / ("runs/modal-pilot/budget.jsonl" if args.mode == "pilot" else "runs/modal-floor/budget.jsonl")
-    budget.parent.mkdir(parents=True, exist_ok=True)
     # Reserve the full timeout for each call, including failures and client loss.
     allowance = request.timeout_seconds + 360
-    reserved = reserved_seconds(budget) + allowance
-    rate = GPU_USD_SECOND + CPU_CORES * CPU_USD_SECOND + (MEMORY_MIB / 1024) * MEMORY_USD_GIB_SECOND
     max_seconds, max_usd = (
         (PILOT_TIMEOUT_SECONDS + 360, PILOT_MAX_USD) if args.mode == "pilot" else (MAX_GPU_SECONDS, MAX_USD)
     )
-    if reserved > max_seconds or reserved * rate + BUILD_RESERVE_USD > max_usd:
-        raise ValueError("O65 Modal time or cost budget exhausted")
+    reserve_single_budget(budget, name, allowance, max_seconds=max_seconds, max_usd=max_usd, dry_run=True)
     keys = [*AWS_KEYS, *(["WANDB_API_KEY"] if args.mode == "pilot" else [])]
     secret = modal.Secret.from_name(args.secret, required_keys=keys)
     if not args.dry_run:
@@ -887,6 +943,8 @@ def main(args: Args) -> None:
         args.mode,
         "--name",
         name,
+        "--matches",
+        str(request.matches),
         "--timeout-seconds",
         str(request.timeout_seconds),
         "--secret",
@@ -894,8 +952,6 @@ def main(args: Args) -> None:
         "--output",
         str(args.output),
     ]
-    if args.resume_learner is not None:
-        launch_command.extend(("--resume-learner", args.resume_learner))
     print(f"Launch: {shlex.join(launch_command)}", flush=True)
     if args.mode == "pilot":
         print(json.dumps(pilot_estimate(), indent=2), flush=True)
@@ -911,7 +967,7 @@ def main(args: Args) -> None:
         (args.output / f"{name}-dry-run.json").write_text(json.dumps(plan, indent=2))
         print("Dry run: job built locally; no Modal requests or GPU allocation.", flush=True)
         return
-    record_budget(budget, name, allowance, "full timeout plus startup and teardown allowance")
+    reserve_single_budget(budget, name, allowance, max_seconds=max_seconds, max_usd=max_usd, dry_run=False)
     with modal.enable_output(), app.run():
         print(f"App: {app.app_id}; name: {name}; SDK: {importlib.metadata.version('modal')}", flush=True)
         call = worker.spawn(request)
@@ -937,12 +993,7 @@ def main(args: Args) -> None:
     record_budget(budget, name, charged - allowance, "completed call; retain startup and teardown allowance")
     if code:
         raise SystemExit(f"Modal job exited {code}; see {args.output / name / 'run.log'}")
-    hashes = {}
-    for path in sorted((args.output / name).rglob("*")):
-        if path.is_file():
-            with path.open("rb") as source:
-                hashes[str(path.relative_to(args.output / name))] = hashlib.file_digest(source, "sha256").hexdigest()
-    (args.output / name / "SHA256SUMS.json").write_text(json.dumps(hashes, indent=2))
+    write_checksums(args.output / name)
     print(f"Downloaded {name} to {args.output / name}")
 
 

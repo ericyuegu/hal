@@ -1,4 +1,4 @@
-"""Run the bounded O63 debug pilot with fixed inputs.
+"""Run the bounded O65 pilot with fixed inputs.
 
 Train the policy, publish checkpoints, then evaluate the final policy in MSL.
 Resume the recorded configuration after preemption.
@@ -86,7 +86,6 @@ class Args:
     cpus: tuple[int, ...] = ()
     checkpoint_retention: Literal["all", "compact"] = "compact"
     resume: bool = False
-    resume_learner: Path | None = None
     compile_cache: Path | None = None
     publish_directory: Path | None = None
     publish_volume: str | None = None
@@ -97,7 +96,7 @@ class Args:
     def __post_init__(self) -> None:
         if self.arm is not None:
             get_arm(self.arm)
-            if self.tiny or self.resume_learner is not None:
+            if self.tiny:
                 raise ValueError("ablation arms require full training from the fixed bootstrap")
         elif self.sweep is not None:
             raise ValueError("a sweep requires an ablation arm")
@@ -120,8 +119,9 @@ def training_command(
     checkpoint_every: int,
     warmup: int,
     compile_cache: Path | None = None,
-    resume_learner: Path | None = None,
     arm: ArmName | None = None,
+    root: Path = ROOT,
+    python: str = sys.executable,
 ) -> list[str]:
     treatment = get_arm(arm) if arm is not None else None
     if treatment is not None and (matches, groups, updates, checkpoint_every, warmup) != (64, 4, 672, 32, 32):
@@ -129,13 +129,13 @@ def training_command(
             "ablation arms require four groups of 1024 matches, 672 updates and 32-update checkpoints/warmup"
         )
     command = [
-        sys.executable,
-        str(ROOT / "experiments/065_selfplay_ppo.py"),
+        python,
+        str(root / "experiments/065_selfplay_ppo.py"),
         "train",
         "--checkpoint",
         str(delivery / "payloads/final.pt"),
         "--sampler",
-        str(ROOT / "experiments/o65/pilot-sampler.json"),
+        str(root / "experiments/o65/pilot-sampler.json"),
         "--data-dir",
         str(delivery / "inputs/msl/data"),
         "--output",
@@ -195,8 +195,6 @@ def training_command(
                 "4",
             )
         )
-    if resume_learner is not None:
-        command.extend(("--resume-learner", str(resume_learner)))
     if compile_cache is not None:
         command.extend(("--compile-cache", str(compile_cache)))
     return command
@@ -326,37 +324,30 @@ def publication_arguments(args: Args, output: Path) -> list[str]:
 def trim_interrupted_metrics(path: Path, update: int) -> None:
     if not path.is_file():
         return
-    lines = path.read_text().splitlines()
+    raw = path.read_text()
+    lines = raw.splitlines()
     keep = []
+    truncated = False
     for index, line in enumerate(lines):
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
             if index != len(lines) - 1:
                 raise
+            truncated = True
             break
         if row["global_step"] <= update:
             keep.append(line)
+    if not truncated and len(keep) == len(lines):
+        return
     previous = path.with_name(f"metrics-interrupted-{time.time_ns()}.jsonl")
-    path.rename(previous)
-    path.write_text("".join(line + "\n" for line in keep))
-
-
-def inherit_metrics(source: Path, destination: Path, update: int) -> None:
-    lines = source.read_text().splitlines()
-    retained = []
-    for index, line in enumerate(lines):
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            if index != len(lines) - 1:
-                raise
-            break
-        if row["global_step"] <= update:
-            retained.append(line)
-    if not retained or json.loads(retained[-1])["global_step"] != update:
-        raise ValueError("learner migration requires metric history through update 256")
-    destination.write_text("".join(line + "\n" for line in retained))
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.partial")
+    try:
+        temporary.write_text("".join(line + "\n" for line in keep))
+        path.rename(previous)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def terminate(_signal: int, _frame: object) -> None:
@@ -407,7 +398,11 @@ def main(args: Args) -> None:
     output.mkdir(parents=True, exist_ok=args.resume)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     bind_pilot_identity(output, sha, tiny=args.tiny, arm=args.arm, sweep=args.sweep)
-    available = tuple(sorted(os.sched_getaffinity(0)))
+    available = (
+        tuple(sorted(os.sched_getaffinity(0)))
+        if hasattr(os, "sched_getaffinity")
+        else tuple(range(os.cpu_count() or 1))
+    )
     cpus = args.cpus or available[: 2 if args.tiny else 16]
     if len(cpus) != (2 if args.tiny else 16) or len(set(cpus)) != len(cpus) or set(cpus) - set(available):
         raise ValueError("pilot needs 2 (tiny) or 16 distinct available CPUs; select physical cores on the GPU socket")
@@ -426,21 +421,25 @@ def main(args: Args) -> None:
         PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True",
     )
     delivery = args.local_delivery.resolve() if args.local_delivery is not None else output / "delivery"
-    if args.local_delivery is None:
+    if args.local_delivery is None and not (delivery / "delivery.json").is_file():
         execute(
             [sys.executable, str(ROOT / "scripts/o65_delivery.py"), "--action", "install", "--output", str(delivery)],
             output / "delivery.log",
             environment,
         )
-    execute(
-        [sys.executable, str(ROOT / "scripts/o65_delivery.py"), "--action", "verify", "--output", str(delivery)],
-        output / "verify-delivery.log",
-        environment,
-    )
+    msl_library = delivery / "msl/build/melee_core/python/libmelee_core.so"
+    native_library = delivery / "libhal_native.so"
     environment["PYTHONPATH"] = os.pathsep.join((str(delivery / "msl"), str(ROOT)))
-    environment["MSL_CORE_LIBRARY"] = str(delivery / "msl/build/melee_core/python/libmelee_core.so")
-    environment["HAL_NATIVE_LIBRARY"] = str(delivery / "libhal_native.so")
-    execute(["bash", str(ROOT / "docker/o65-build-msl.sh"), str(delivery)], output / "build.log", environment)
+    environment["MSL_CORE_LIBRARY"] = str(msl_library)
+    environment["HAL_NATIVE_LIBRARY"] = str(native_library)
+    prebuilt_local = args.local_delivery is not None and msl_library.is_file() and native_library.is_file()
+    if not prebuilt_local:
+        execute(
+            [sys.executable, str(ROOT / "scripts/o65_delivery.py"), "--action", "verify", "--output", str(delivery)],
+            output / "verify-delivery.log",
+            environment,
+        )
+        execute(["bash", str(ROOT / "docker/o65-build-msl.sh"), str(delivery)], output / "build.log", environment)
     protocol = ROOT / "experiments/o65/pilot-evaluation.json"
     run = output / "train"
     updates = 672 if args.arm is not None else (4 if args.tiny else 2000)
@@ -466,29 +465,8 @@ def main(args: Args) -> None:
             )
         command.extend(("--wandb-project", "hal-o65"))
     previous = latest_checkpoint(run / "checkpoints") if args.resume else None
-    if previous is None and args.resume_learner is not None:
-        if args.tiny:
-            raise ValueError("pilot learner migration requires the original full pilot configuration")
-        command.extend(("--resume-learner", str(args.resume_learner)))
-        source_metrics = args.resume_learner.parent.parent / "metrics.jsonl"
-        if run.exists():
-            run.rename(run.with_name(f"train-interrupted-{time.time_ns()}"))
-        run.mkdir()
-        inherit_metrics(source_metrics, run / "metrics.jsonl", 256)
-        (output / "learner-resume.json").write_text(
-            json.dumps(
-                {
-                    "checkpoint": str(args.resume_learner),
-                    "manifest_sha256": hashlib.sha256(args.resume_learner.read_bytes()).hexdigest(),
-                    "source_metrics_sha256": hashlib.sha256(source_metrics.read_bytes()).hexdigest(),
-                    "pool": "fresh fixed opponent slots with pi_ref head start",
-                    "source_update": 256,
-                },
-                indent=2,
-            )
-        )
     restored_update = read_training_manifest(previous)["update"] if previous is not None else 0
-    if args.resume and previous is None and args.resume_learner is None and run.exists():
+    if args.resume and previous is None and run.exists():
         run.rename(run.with_name(f"train-interrupted-{time.time_ns()}"))
     if previous is not None:
         trim_interrupted_metrics(run / "metrics.jsonl", restored_update)

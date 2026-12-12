@@ -204,8 +204,8 @@ class ToyPolicy:
 
     def _output(self, meta: torch.Tensor, actions: torch.Tensor) -> Any:
         n = len(meta)
-        p = self.model.logits.softmax(-1)[None, None].expand(n, 4, 4, 2)
-        logs = p.log().gather(-1, actions[..., None]).squeeze(-1)[..., exp.DECODE_GROUP_INDICES].flatten(-2)
+        log_p = self.model.logits.log_softmax(-1)[None, None].expand(n, 4, 4, 2)
+        logs = log_p.gather(-1, actions[..., None]).squeeze(-1)[..., exp.DECODE_GROUP_INDICES].flatten(-2)
         frame = torch.arange(4, device=self.device)[None] < meta[:, exp.REPLAN, None]
         logs = torch.where(frame.repeat_interleave(4, -1), logs, 0)
         trunk = torch.ones(n, 1, device=self.device)
@@ -218,7 +218,7 @@ class ToyPolicy:
             torch.zeros(n, 24, 4, device=self.device, dtype=torch.long),
             torch.zeros(n, device=self.device, dtype=torch.long),
         )
-        return exp.PolicyEvaluation(actions, logs, tuple(p[..., g, :] for g in exp.DECODE_GROUP_INDICES), features)
+        return exp.PolicyEvaluation(actions, logs, tuple(log_p[..., g, :] for g in exp.DECODE_GROUP_INDICES), features)
 
     @torch.no_grad()
     def sample_tick(self, states: Any, rng: Any, layout: Any, ring: Any, *, clock: int) -> None:
@@ -240,10 +240,9 @@ class ToyPolicy:
     def window_output(self, batch: Any) -> ReplayOutput:
         slots = batch.slots
         w, k = slots.valid_WK.shape
-        p = self.model.logits.softmax(-1)[None, None, None].expand(w, k, 4, 4, 2)
+        log_p = self.model.logits.log_softmax(-1)[None, None, None].expand(w, k, 4, 4, 2)
         logs = (
-            p.log()
-            .gather(-1, slots.sampled_actions_WK44[..., None])
+            log_p.gather(-1, slots.sampled_actions_WK44[..., None])
             .squeeze(-1)[..., exp.DECODE_GROUP_INDICES]
             .flatten(-2)
         )
@@ -258,7 +257,7 @@ class ToyPolicy:
             slots.opponent_lengths_WK,
         )
         return ReplayOutput(
-            torch.where(mask, logs, 0), tuple(p[..., g, :] for g in exp.DECODE_GROUP_INDICES), mask, features
+            torch.where(mask, logs, 0), tuple(log_p[..., g, :] for g in exp.DECODE_GROUP_INDICES), mask, features
         )
 
     def evaluate_reference(self, batch: Any, positions: Any, window_order: Any) -> Any:
@@ -277,7 +276,7 @@ class ToyPolicy:
         return loss, dataclasses.replace(
             output,
             log_probs_WKF=output.log_probs_WKF.detach(),
-            distributions=tuple(p.detach() for p in output.distributions),
+            log_distributions=tuple(p.detach() for p in output.log_distributions),
         )
 
     def value_logits(self, features: Any) -> torch.Tensor:
@@ -906,9 +905,9 @@ def test_resume_diagnostic_covers_next_batch_and_both_optimizers(tmp_path: Path,
     run.run_update()
     exp.verify_checkpoint_resume(run, tmp_path, PROVENANCE)
     result = json.loads((tmp_path / "resume-check.json").read_text())
-    assert result["format"] == "hal.o65.resume-check.v5"
+    assert result["format"] == "hal.o65.resume-check.v6"
     assert len(set(result["next_batch_sha256"])) == 1
-    assert result["restored"] == [result["boundary"]] * 3
+    assert result["restored"] == [result["boundary"]] * 2
     assert result["maximum_parameter_error"] == 0
     assert result["passed"]
     assert result["deterministic"] is False
@@ -917,8 +916,8 @@ def test_resume_diagnostic_covers_next_batch_and_both_optimizers(tmp_path: Path,
     assert run.update == 1
     if warmup == 1:
         assert run.warming
-        assert result["control_metrics"][0]["train/warming"] == 0
-        assert result["control_metrics"][0]["train/actor_steps"] == 0
+        assert result["live_metrics"]["train/warming"] == 0
+        assert result["live_metrics"]["train/actor_steps"] == 0
 
 
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
@@ -1074,7 +1073,7 @@ def test_resume_verifier_accepts_only_calibrated_update_noise(tmp_path: Path, la
 
         def run_update(self) -> Any:
             result = super().run_update()
-            noise = (0.0, 0.001, last_noise)[self.calls]
+            noise = (last_noise, 0.0, 0.001)[self.calls]
             self.calls += 1
             with torch.no_grad():
                 self.policy.model.logits.add_(noise)
@@ -1225,7 +1224,9 @@ def test_background_checkpoint_owns_state_and_resumes_next_update(
         assert release.wait(timeout=60)
         return original(snapshot, directory)
 
-    monkeypatch.setattr(exp, "write_checkpoint", delayed_write)
+    from experiments.o65 import checkpoint as checkpoint_module
+
+    monkeypatch.setattr(checkpoint_module, "write_checkpoint", delayed_write)
     worker = exp.CheckpointWorker(tmp_path / "async", PROVENANCE)
     try:
         worker.submit(run)
@@ -1278,7 +1279,9 @@ def test_checkpoint_worker_failure_stops_before_next_update(tmp_path: Path, monk
         wait((worker.pending,), timeout=60)
         assert worker.pending.done()
 
-    monkeypatch.setattr(exp, "write_checkpoint", fail_write)
+    from experiments.o65 import checkpoint as checkpoint_module
+
+    monkeypatch.setattr(checkpoint_module, "write_checkpoint", fail_write)
     monkeypatch.setattr(exp.CheckpointWorker, "submit", submit_and_observe)
     monkeypatch.setattr(run, "run_update", update)
     with pytest.raises(OSError, match="checkpoint disk failed"):
@@ -1291,6 +1294,7 @@ def test_training_stdout_reports_updates_checkpoints_and_warmup(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run = trainer(groups=1, warmup=1)
+    run.config = dataclasses.replace(run.config, snapshot_interval=1)
     run.engine.sampler.config = dataclasses.replace(run.engine.sampler.config, lambda_max=100)
     exp.run_training(run, 2, tmp_path, PROVENANCE)
     lines = capsys.readouterr().out.splitlines()
@@ -1318,7 +1322,9 @@ def test_failed_checkpoint_write_keeps_latest_manifest(tmp_path: Path, monkeypat
             raise OSError("simulator write failed")
         return durable_file(directory, payload, suffix)
 
-    monkeypatch.setattr(exp, "_durable_file", fail_simulator)
+    from experiments.o65 import checkpoint as checkpoint_module
+
+    monkeypatch.setattr(checkpoint_module, "_durable_file", fail_simulator)
     with pytest.raises(OSError, match="simulator write failed"):
         exp.write_checkpoint(snapshot, tmp_path)
     assert first.read_bytes() == original

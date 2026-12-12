@@ -239,7 +239,7 @@ def test_prepare_uses_discount_and_damage_and_reports_lane_explained_variance() 
         torch.testing.assert_close(batch.targets[index], expected, rtol=1e-5, atol=1e-4)
 
     kl = torch.full_like(batch.kl, 0.1)
-    run.completed_metrics(rollout, kl)
+    run.completed_metrics(rollout, batch.decisions, kl)
     frames = torch.arange(4)
     for stream in table.integers[ids, exp.STREAM].unique().tolist():
         mask = table.integers[ids, exp.STREAM] == stream
@@ -336,18 +336,15 @@ def test_resume_rejects_invalid_histogram_before_model_mutation(tmp_path: Path, 
     assert exp._state_hash(restored.policy.model.state_dict()) == before
 
 
-def test_default_configuration_and_legacy_checkpoint_remain_compatible(tmp_path: Path) -> None:
+def test_v13_configuration_records_all_fields_and_requires_histogram(tmp_path: Path) -> None:
     run = fixed_trainer()
     run.run_update()
     identity = exp._configuration_identity(run)
-    assert all(name not in identity["train"] for name in ("gamma", "damage_reward", "lane_layout", "league_selection"))
+    assert all(name in identity["train"] for name in ("gamma", "damage_reward", "lane_layout", "league_selection"))
     snapshot = exp.capture_checkpoint(run, PROVENANCE)
     state = dict(snapshot.state)
     del state["warmup_action_histogram"]
     manifest = exp.write_checkpoint(dataclasses.replace(snapshot, state=state), tmp_path)
     restored = fixed_trainer()
-    exp.restore_checkpoint(restored, manifest, PROVENANCE)
-    assert restored.warmup_action_histogram.sum() == 0
-    _, metrics = restored.run_update()
-    assert metrics["collapse/baseline_frames"] == 0
-    assert math.isnan(metrics["collapse/action_js"])
+    with pytest.raises(ValueError, match="warmup action histogram"):
+        exp.restore_checkpoint(restored, manifest, PROVENANCE)

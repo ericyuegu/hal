@@ -76,7 +76,7 @@ def test_reference_padding_preserves_real_windows_and_slot_order(device: str, co
         expected = run.reference.reference_forward(source.inputs(), 3, count)
     expected = exp.ReplayOutput(
         expected.log_probs_WKF[:4, :64],
-        tuple(value[:4, :64] for value in expected.distributions),
+        tuple(value[:4, :64] for value in expected.log_distributions),
         expected.factor_mask_WKF[:4, :64],
         exp.ReplayCriticFeatures(
             *(getattr(expected.features, field.name)[:4, :64] for field in dataclasses.fields(expected.features))
@@ -106,7 +106,7 @@ def test_retained_reference_rows_own_only_the_selected_storage() -> None:
             value = getattr(retained, name)
             torch.testing.assert_close(value, getattr(output, name)[selected], atol=0, rtol=0)
             assert value.untyped_storage().nbytes() == value.numel() * value.element_size()
-        for value in retained.distributions:
+        for value in retained.log_distributions:
             assert value.shape[0] == int(selected.sum())
             assert value.untyped_storage().nbytes() == value.numel() * value.element_size()
     selected = torch.tensor([True, False, False, True, False])
@@ -181,6 +181,7 @@ def pooled_tick_trainer(*, shared: bool) -> Any:
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_rollout_graph_pools_preserve_updates_across_resets_and_promotions() -> None:
+    torch._dynamo.reset()
     private = pooled_tick_trainer(shared=False)
     shared = pooled_tick_trainer(shared=True)
     by_buffer: dict[int, set[tuple[int, int]]] = {}

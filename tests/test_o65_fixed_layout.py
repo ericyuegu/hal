@@ -3,7 +3,6 @@
 import copy
 import dataclasses
 import json
-import math
 import os
 from pathlib import Path
 from typing import Any
@@ -170,7 +169,7 @@ def test_warmup_advantage_scale_is_the_pooled_kl_free_spread(monkeypatch: pytest
         exp.TrainConfig(critic_warmup_updates=0)
 
 
-def test_opponent_weights_scale_only_centered_anchor_advantages(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_opponent_weights_scale_anchor_advantages_and_direct_kl(monkeypatch: pytest.MonkeyPatch) -> None:
     runs, records = [], []
     # Distinct per-slot rates give weights 0.5, 1.5, 1 and 1.75 for slots 0..3.
     rates = {0: 0.75, 1: 0.25, 2: 0.5, 3: 0.0}
@@ -190,16 +189,17 @@ def test_opponent_weights_scale_only_centered_anchor_advantages(monkeypatch: pyt
     expected = torch.where(opponents >= 0, slot_weights[opponents.clamp_min(0)], 1.0)
     torch.testing.assert_close(treatment.opponent_weights, expected.to(treatment.opponent_weights.dtype))
     torch.testing.assert_close(control.opponent_weights, torch.ones_like(control.opponent_weights))
-    ratios = []
+    weights = []
     for base, weighted in zip(*records, strict=True):
         assert float(base.advantage_mean) == float(weighted.advantage_mean)
         assert float(base.advantage_sigma) == float(weighted.advantage_sigma)
-        selected = base.selected_WK & ((base.advantages_WK - base.advantage_mean).abs() > 1e-2)
-        ratios.append(
-            ((weighted.advantages_WK - weighted.advantage_mean) / (base.advantages_WK - base.advantage_mean))[selected]
-        )
-    ratio = torch.cat(ratios)
-    matches = [(ratio - weight).abs() < 1e-3 for weight in (0.5, 1.0, 1.5, 1.75)]
+        # Advantages remain unscaled while opponent_weights_WK scales both PPO and direct KL in actor_loss.
+        torch.testing.assert_close(weighted.advantages_WK, base.advantages_WK, rtol=0, atol=0)
+        assert base.opponent_weights_WK is not None and weighted.opponent_weights_WK is not None
+        torch.testing.assert_close(base.opponent_weights_WK, torch.ones_like(base.opponent_weights_WK))
+        weights.append(weighted.opponent_weights_WK[base.selected_WK])
+    observed = torch.cat(weights)
+    matches = [(observed - weight).abs() < 1e-3 for weight in (0.5, 1.0, 1.5, 1.75)]
     assert all(bool(match.any()) for match in matches)
     assert bool(torch.stack(matches).any(0).all())
 
@@ -295,133 +295,23 @@ def test_masked_evaluations_preserve_the_other_policy_rows() -> None:
     behavior = table.behavior[rows].clone()
     features = exp._take_features(table.evaluation.features, rows)
     output = exp.PolicyEvaluation(
-        table.actions[rows], behavior + 9, tuple(p[rows] for p in table.evaluation.distributions), features
+        table.actions[rows], behavior + 9, tuple(p[rows] for p in table.evaluation.log_distributions), features
     )
     table.record_evaluation(rows, output, table.values[rows] + 9, torch.zeros_like(rows, dtype=torch.bool))
     torch.testing.assert_close(table.behavior[rows], behavior, rtol=0, atol=0)
 
 
-def legacy_checkpoint(run: Any, directory: Path) -> Path:
-    run.config = dataclasses.replace(run.config, snapshot_interval=256)
-    run.update = 256
-    run.engine.completed_update = 255
-    snapshot = exp.capture_checkpoint(run, PROVENANCE)
-    state = copy.deepcopy(snapshot.state)
-    anchors = {key: copy.deepcopy(run.engine.anchors[key].model.state_dict()) for key in (0, 1)}
-    state.update(version=8, anchors=anchors, anchor_candidates=(0, 1), next_anchor=2)
-    groups = len(run.engine.groups)
-    frames = run.engine.sampler.schedule.rollout_frames
-    initial = ((run.config.head_start_frames + frames - 1) // frames) * frames
-    state["clocks"] = [initial + ((256 + groups - 1 - group) // groups) * frames for group in range(groups)]
-    state["cursor"] = 256 % groups
-    for name in ("league", "league_stock_shares", "slot_entries", "pool_start_update"):
-        state.pop(name)
-    provenance = {**PROVENANCE, "git_sha": exp.PILOT_SOURCE}
-    manifest = {
-        **snapshot.manifest,
-        "format": "hal.o65.training.v8",
-        "version": 8,
-        "provenance": provenance,
-        "configuration_sha256": exp.legacy_pilot_digest(run),
-    }
-    actor = {
-        "format": exp.EVALUATION_FORMAT,
-        "model": state["model"],
-        "decoder_precision": "bf16",
-        "provenance": {
-            "update": 256,
-            "git_sha": exp.PILOT_SOURCE,
-            "reference_sha256": PROVENANCE["checkpoint_sha256"],
-            "data_manifests": {"training": PROVENANCE["data_manifest_sha256"]},
-        },
-    }
-    # Toy policies do not publish actors; this envelope exercises the same migration validator.
-    return exp.write_checkpoint(
-        dataclasses.replace(snapshot, state=state, manifest=manifest, actor=actor, league=()), directory
-    )
-
-
-def test_learner_migration_preserves_optimizers_history_and_fresh_pool(tmp_path: Path) -> None:
-    source = fixed_trainer(length=1000000)
-    source.run_update()
-    source.anchor_win_history = [{0: (1, 2), 1: (0, 1)}]
-    timing = source.engine.sampler.schedule.configurations[0]
-    source.warmup_moments = {timing: (4, 2.0, 5.0)}
-    path = legacy_checkpoint(source, tmp_path)
-    target = fixed_trainer(length=1000000, initialize=False)
-    target.config = dataclasses.replace(target.config, snapshot_interval=256)
-    exp.restore_pilot_learner(target, path, PROVENANCE)
-    assert target.update == target.pool_start_update == 256
-    assert target.anchor_win_history == source.anchor_win_history
-    for name in ("actor_optimizer", "critic_optimizer", "scheduler"):
-        assert exp._state_hash(getattr(target, name).state_dict()) == exp._state_hash(
-            getattr(source, name).state_dict()
-        )
-    assert target.actor_steps == source.actor_steps
-    assert target.engine.clocks == [0]
-    assert all(not shard.ticks.any() for group in target.engine.groups for shard in group)
-    assert all(state.episode.number == 0 for state in target.engine.matches.values())
-    assert not target.episode_metrics
-    assert target.slot_updates == {1: 256, 2: 0, 3: 0}
-    # The fixed advantage scale after migration comes from the pilot's warmup.
-    assert target.warmup_moments == source.warmup_moments
-    assert target.warmup_advantage_sigma() == pytest.approx(1.0)
-    target.run_update()
-    assert target.update == 257
-    resumed = exp.save_checkpoint(target, tmp_path / "new", PROVENANCE)
-    restored = fixed_trainer(length=1000000)
-    restored.config = dataclasses.replace(restored.config, snapshot_interval=256)
-    exp.restore_checkpoint(restored, resumed, PROVENANCE)
-    assert restored.pool_start_update == 256 and restored.engine.clocks == [256]
-
-
-def test_learner_migration_samples_fresh_head_start_with_saved_lambda(tmp_path: Path) -> None:
-    source = fixed_trainer(length=1000000)
-    source.run_update()
-    source.config = dataclasses.replace(source.config, head_start_frames=16)
-    source.engine.sampler.lambda_max = 0.015
-    path = legacy_checkpoint(source, tmp_path)
-    target = fixed_trainer(length=1000000, initialize=False)
-    target.config = dataclasses.replace(target.config, snapshot_interval=256, head_start_frames=16)
-    head = exp.restore_pilot_learner(target, path, PROVENANCE)
-    assert head is not None and max(head.episode_ages) <= 16
-    assert target.update == 256 and target.engine.clocks == [256]
-    assert all(
-        p.log_lambda <= math.log(0.015) for state in target.engine.matches.values() for p in state.episode.players
-    )
-    assert all(
-        target.engine.matches[match].end_clock == 256 for match, role in target.engine.lane_roles.items() if role == 1
-    )
-    assert not target.episode_metrics
-    target.run_update()
-    assert target.update == 257
-
-
-@pytest.mark.parametrize("field,value", [("update", 255), ("version", 9), ("configuration_sha256", "f" * 64)])
-def test_learner_migration_rejects_other_checkpoints(tmp_path: Path, field: str, value: object) -> None:
-    source = fixed_trainer()
-    path = legacy_checkpoint(source, tmp_path)
-    manifest = json.loads(path.read_text())
-    manifest[field] = value
-    path.write_text(json.dumps(manifest))
-    target = fixed_trainer()
-    with pytest.raises(ValueError):
-        exp.restore_pilot_learner(target, path, PROVENANCE)
-
-
 def test_short_gpu_run_has_no_compiles_or_captures_after_startup() -> None:
-    import os
-
     if os.environ.get("HAL_O65_FIXED_GPU") != "1":
-        pytest.skip("run once explicitly with HAL_O65_FIXED_GPU=1 on the RTX 3060")
+        pytest.skip("run once explicitly with HAL_O65_FIXED_GPU=1 on a CUDA host")
     assert torch.cuda.is_available()
-    assert "3060" in torch.cuda.get_device_name()
+    data_dir = Path(os.environ.get("MSL_DATA_DIR", str(Path.home() / "src/melee-sim-light/data")))
     output = Path("runs/fixed/gpu")
     config = exp.NativeCli(
         checkpoint=Path("runs/proxy/final.pt"),
         sampler=Path("experiments/o65/pilot-sampler.json"),
         output=output,
-        data_dir=Path("/home/ericgu/src/melee-sim-light/data"),
+        data_dir=data_dir,
         cpus=(min(os.sched_getaffinity(0)),),
         groups=1,
         matches_per_shard=16,
@@ -457,36 +347,7 @@ def test_short_gpu_run_has_no_compiles_or_captures_after_startup() -> None:
     )
 
 
-def test_legacy_pilot_digest_ignores_only_the_league_treatment() -> None:
-    run = fixed_trainer(initialize=False, warmup=2)
-    baseline = exp.legacy_pilot_digest(run)
-    treated = fixed_trainer(initialize=False, warmup=2)
-    treated.config = dataclasses.replace(
-        treated.config,
-        advantage_scale="batch",
-        snapshot_interval=7,
-        max_league_size=9,
-        pfsp_power=3.0,
-        stock_share_ema_alpha=0.3,
-        pfsp_uniform=0.5,
-        opponent_weight_power=2.0,
-    )
-    treated.engine.sampler.config = dataclasses.replace(
-        treated.engine.sampler.config, percentile_alpha=2.0, percentile_beta=3.0
-    )
-    assert exp.legacy_pilot_digest(treated) == baseline
-    assert set(exp.LEAGUE_TRAIN_FIELDS) <= set(exp._configuration_identity(run)["train"])
-    changed = fixed_trainer(initialize=False, warmup=2)
-    changed.config = dataclasses.replace(changed.config, actor_lr=2 * changed.config.actor_lr)
-    assert exp.legacy_pilot_digest(changed) != baseline
-
-
-@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="NativeCli validates Linux CPU affinity")
-def test_profile_and_zero_warmup_configs_use_batch_advantage_scale() -> None:
-    native = exp.GpuProfileCli(
-        Path("checkpoint.pt"), Path("data"), Path("output"), cpus=tuple(sorted(os.sched_getaffinity(0)))[:16]
-    ).native()
-    assert native.training.critic_warmup_updates == 0 and native.training.advantage_scale == "batch"
+def test_zero_warmup_configs_reject_warmup_advantage_scale() -> None:
     with pytest.raises(ValueError, match="warmup advantage scale"):
         exp.TrainConfig(critic_warmup_updates=0)
 
