@@ -22,6 +22,7 @@ from hal.eval.batched_self_play import EvaluationStream
 from hal.eval.conditioned_matchups import EvaluationMatch
 from hal.eval.conditioned_matchups import EvaluationSet
 from hal.eval.conditioned_matchups import EvaluationStart
+from hal.eval.conditioned_matchups import _match_replay
 from hal.eval.conditioned_matchups import _replay_labels
 from hal.eval.conditioned_matchups import compare_simulators
 from hal.eval.conditioned_matchups import evaluate
@@ -699,6 +700,20 @@ def test_stockout_and_timeout_have_distinct_outcomes() -> None:
         wall_seconds=1,
     )
     assert double_ko.won is None and double_ko.net_stocks == 0
+
+
+def test_sudden_death_requires_a_matching_double_ko_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = tmp_path / "Game_20261212T024549.slp"
+    original.touch()
+    (tmp_path / "Game_20261212T024756.slp").touch()
+    draw = Trajectory(np.arange(2), {p: {"stock": np.array([1, 0])} for p in (1, 2)}, np.array([7, 11]))
+    monkeypatch.setattr(Trajectory, "from_slp", staticmethod(lambda path: draw if path == original else None))
+    assert _match_replay(tmp_path, draw) == original
+    with pytest.raises(RuntimeError, match="one matching replay"):
+        _match_replay(tmp_path, replace(draw, random_seed=np.array([7, 12])))
+    draw.post[2]["stock"][-1] = 1
+    with pytest.raises(RuntimeError, match="one matching replay"):
+        _match_replay(tmp_path, draw)
 
 
 def test_feature_statistics_are_part_of_policy_identity(tmp_path: Path) -> None:

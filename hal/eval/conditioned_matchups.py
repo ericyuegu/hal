@@ -550,6 +550,22 @@ def dolphin_stop_reason(method: EndMethod | None, *, captured_frames: int, max_f
     raise RuntimeError(f"Dolphin match ended early without a completed game-end record: {method}")
 
 
+def _match_replay(directory: Path, trajectory: Trajectory) -> Path:
+    files = sorted(directory.rglob("*.slp"))
+    if len(files) == 1:
+        return files[0]
+    # Dolphin can open a second file for sudden death before the worker exits.
+    if len(files) == 2 and all(trajectory.post[p]["stock"][-1] == 0 for p in (1, 2)):
+        recorded = Trajectory.from_slp(files[0])
+        if (
+            np.array_equal(recorded.frame_id, trajectory.frame_id)
+            and np.array_equal(recorded.random_seed, trajectory.random_seed)
+            and all(np.array_equal(recorded.post[p]["stock"], trajectory.post[p]["stock"]) for p in (1, 2))
+        ):
+            return files[0]
+    raise RuntimeError("Dolphin evaluation requires one matching replay per worker")
+
+
 def run_dolphin_match(
     policy: SelfPlayPolicy,
     start: EvaluationStart,
@@ -574,10 +590,7 @@ def run_dolphin_match(
     )
     if len(boots) != 1 or len(boots[0]) != 1:
         raise RuntimeError("Dolphin evaluation failed; no match may be dropped")
-    replay_files = list(replay_dir.rglob("*.slp"))
-    if len(replay_files) != 1:
-        raise RuntimeError("Dolphin evaluation must produce exactly one replay")
-    replay = replay_files[0]
+    replay = _match_replay(replay_dir, boots[0][0])
     stamp_replay_identity(replay, labels)
     game = peppi_py.read_slippi(str(replay), skip_frames=True)
     method = None if game.end is None else EndMethod(int(game.end.method))
@@ -621,10 +634,7 @@ def run_dolphin_matches(
         raise RuntimeError("Dolphin evaluation failed; no match may be dropped")
     results = []
     for index, (boot, scheduled, label) in enumerate(zip(boots, schedule, labels, strict=True)):
-        replay_files = list((replay_dir / f"boot_{index:03d}").rglob("*.slp"))
-        if len(replay_files) != 1:
-            raise RuntimeError("Dolphin evaluation must produce exactly one replay per worker")
-        replay = replay_files[0]
+        replay = _match_replay(replay_dir / f"boot_{index:03d}", boot[0])
         stamp_replay_identity(replay, label)
         game = peppi_py.read_slippi(str(replay), skip_frames=True)
         method = None if game.end is None else EndMethod(int(game.end.method))

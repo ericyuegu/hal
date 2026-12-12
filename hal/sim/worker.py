@@ -35,6 +35,7 @@ from hal.sim.session import Matchup
 from hal.sim.session import Session
 from hal.sim.session import SessionOptions
 from hal.sim.trajectory import Trajectory
+from hal.wire import GAME_START_FRAME
 from hal.wire import POST_FIELD_SUFFIXES
 
 
@@ -216,6 +217,16 @@ def session_worker(
                             on_inputs_flushed=state.acknowledge_plans if executed == 0 else None,
                         )
                         next_id = _frame_id(frame, frame_id)
+                        # Sudden death can start a new countdown without a menu transition.
+                        if (
+                            not instant_restart
+                            and in_game
+                            and next_id == GAME_START_FRAME
+                            and frame_id >= 0
+                            and all(state.segment[-1]["ports"][p]["leader"]["post"]["stock"] == 0 for p in state.ports)
+                        ):
+                            done = True
+                            break
                         state.sequence += 1
                         captured += 1
                         reset = instant_restart and next_id < frame_id

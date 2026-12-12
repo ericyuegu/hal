@@ -23,6 +23,7 @@ from hal.sim.ipc import send_control
 from hal.sim.rollout import PolicyRuntimeSpec
 from hal.sim.session import Matchup
 from hal.sim.session import PlayerSetup
+from hal.wire import GAME_START_FRAME
 
 
 def _post() -> dict:
@@ -80,9 +81,24 @@ class _TerminalFrameSession:
         return {"id": 2, "start": {"random_seed": 2}, "ports": {}}, False
 
 
-def test_worker_keeps_terminal_frame_without_publishing_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A normal game end is trajectory data, but it is not a model observation."""
-    monkeypatch.setattr(worker_module, "Session", _TerminalFrameSession)
+class _SuddenDeathSession(_TerminalFrameSession):
+    def step(
+        self,
+        inputs: Mapping[int, ControllerInputs],
+        *,
+        on_inputs_flushed: Callable[[], None] | None = None,
+    ) -> tuple[dict, bool]:
+        frame, live = super().step(inputs, on_inputs_flushed=on_inputs_flushed)
+        if not live:
+            return _live_frame(GAME_START_FRAME), True
+        for player in frame["ports"].values():
+            player["leader"]["post"]["stock"] = 0
+        return frame, True
+
+
+@pytest.mark.parametrize("session", [_TerminalFrameSession, _SuddenDeathSession])
+def test_worker_stops_at_game_boundary(monkeypatch: pytest.MonkeyPatch, session: type[_TerminalFrameSession]) -> None:
+    monkeypatch.setattr(worker_module, "Session", session)
     runtime = PolicyRuntimeSpec(
         context_frames=8,
         prediction_frames=4,
@@ -141,14 +157,16 @@ def test_worker_keeps_terminal_frame_without_publishing_it(monkeypatch: pytest.M
 
         ready, receive_buffer = receive_control(parent, receive_buffer)
         assert ready.message_type is MessageType.RESULT_READY
-        assert ready.count == 3
+        expected = [0, 1] if session is _SuddenDeathSession else [0, 1, 2]
+        assert ready.count == len(expected)
         result = ResultArena.attach(
             result_shm_name(arena.descriptor.name, 0),
             ResultSpec(frames=ready.count, segments=ready.auxiliary_sequence, ports=2),
         )
         try:
-            np.testing.assert_array_equal(result.frame_id, [0, 1, 2])
-            assert np.isnan(result.post[:, :, -1]).all()
+            np.testing.assert_array_equal(result.frame_id, expected)
+            if session is _TerminalFrameSession:
+                assert np.isnan(result.post[:, :, -1]).all()
         finally:
             result.close()
         send_control(parent, ControlMessage(message_type=MessageType.RESULT_RELEASED, worker_id=0), send_buffer)
