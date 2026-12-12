@@ -356,16 +356,15 @@ def test_deep_residual_starts_at_the_bc_baseline_and_fits_from_trunk_state() -> 
 
 
 @pytest.mark.parametrize("kind,depth", [("hl_gauss", 0), ("residual_scalar", 0)])
-def test_chunked_critic_fit_matches_one_full_batch(
-    monkeypatch: pytest.MonkeyPatch, kind: CriticKind, depth: int
-) -> None:
+def test_chunked_critic_fit_matches_one_full_batch(kind: CriticKind, depth: int) -> None:
     states = []
     losses = []
     for chunk in (1 << 30, 3):
-        monkeypatch.setattr(exp, "CRITIC_FIT_CHUNK", chunk)
         torch.manual_seed(65)
         run = critic_trainer(kind, depth)
-        _, metrics = run.run_update()
+        batch = run.prepare(run.engine.collect(run.update))
+        assert 3 < len(batch.values) < 1 << 30
+        metrics = run.fit(batch, critic_chunk_size=chunk)
         states.append(tuple(p.detach().clone() for p in run.policy.critic_parameters()))
         losses.append(metrics["critic/loss"])
     for full, chunked in zip(*states, strict=True):

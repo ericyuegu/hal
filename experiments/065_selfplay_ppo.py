@@ -27,14 +27,12 @@ from experiments.o65.checkpoint import CheckpointSnapshot
 from experiments.o65.checkpoint import CheckpointWorker
 from experiments.o65.checkpoint import ResumeComparison
 from experiments.o65.checkpoint import _batch_hash
-from experiments.o65.checkpoint import _clear_execution_caches
 from experiments.o65.checkpoint import _compare_resume_updates
 from experiments.o65.checkpoint import _configuration_digest
 from experiments.o65.checkpoint import _configuration_identity
 from experiments.o65.checkpoint import _durable_file
 from experiments.o65.checkpoint import _environment
 from experiments.o65.checkpoint import _resume_state_hashes
-from experiments.o65.checkpoint import _rng_hash
 from experiments.o65.checkpoint import _state_hash
 from experiments.o65.checkpoint import _update_tensors
 from experiments.o65.checkpoint import capture_checkpoint
@@ -81,7 +79,6 @@ from experiments.o65.policy import BLOCK
 from experiments.o65.policy import CHARACTER
 from experiments.o65.policy import CLOCK
 from experiments.o65.policy import CRITIC_FEATURE_NAMES
-from experiments.o65.policy import CRITIC_FIT_CHUNK
 from experiments.o65.policy import DELAY
 from experiments.o65.policy import EPISODE
 from experiments.o65.policy import IDENTITY
@@ -111,7 +108,6 @@ from experiments.o65.policy import ShardFrames
 from experiments.o65.policy import TickInputs
 from experiments.o65.policy import TickLayout
 from experiments.o65.policy import TransformerPolicy
-from experiments.o65.policy import _take_evaluation
 from experiments.o65.policy import _take_features
 from experiments.o65.policy import concatenate_replays
 from experiments.o65.policy import decision_batch as _table_decision_batch
@@ -191,7 +187,6 @@ __all__ = [
     "CLOCK",
     "CODEC_FACTOR_INDICES",
     "CRITIC_FEATURE_NAMES",
-    "CRITIC_FIT_CHUNK",
     "DECODE_GROUP_INDICES",
     "DELAY",
     "EPISODE",
@@ -278,7 +273,6 @@ __all__ = [
     "TransformerPolicy",
     "WindowPlacement",
     "_batch_hash",
-    "_clear_execution_caches",
     "_compare_resume_updates",
     "_configuration_digest",
     "_configuration_identity",
@@ -286,9 +280,7 @@ __all__ = [
     "_durable_file",
     "_environment",
     "_resume_state_hashes",
-    "_rng_hash",
     "_state_hash",
-    "_take_evaluation",
     "_take_features",
     "_update_tensors",
     "action_state_histogram",

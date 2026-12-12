@@ -51,7 +51,6 @@ NATIVE_COLUMN_LAYOUT = {
 }
 
 CRITIC_FEATURE_NAMES = ("trunk", "decoder", "condition", "opponent_condition", "opponent_queue", "opponent_lengths")
-CRITIC_FIT_CHUNK = 16384
 REPLAY_SLOT_NAMES = tuple(field.name for field in dataclasses.fields(ReplaySlots))
 
 # Device metadata columns for fixed player slots.

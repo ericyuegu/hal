@@ -42,7 +42,6 @@ from experiments.o65.policy import BLOCK
 from experiments.o65.policy import CHARACTER
 from experiments.o65.policy import CLOCK
 from experiments.o65.policy import CRITIC_FEATURE_NAMES
-from experiments.o65.policy import CRITIC_FIT_CHUNK
 from experiments.o65.policy import EPISODE
 from experiments.o65.policy import IDENTITY
 from experiments.o65.policy import LANE
@@ -1572,7 +1571,11 @@ class Trainer:
                 metrics[f"policy/entropy_u{index}"] = float(entropy[frames].mean())
         return metrics
 
-    def fit(self, batch: PreparedUpdate, learner: Learner | None = None) -> dict[str, float]:
+    def fit(
+        self, batch: PreparedUpdate, learner: Learner | None = None, *, critic_chunk_size: int = 16384
+    ) -> dict[str, float]:
+        if critic_chunk_size < 1:
+            raise ValueError("critic chunk size must be positive")
         learner = self.student if learner is None else learner
         policy = learner.policy
         if bool((batch.rollout.table.owner[batch.rollout.ids] != learner.owner).any()):
@@ -1593,8 +1596,8 @@ class Trainer:
             for _ in range(cfg.critic_epochs):
                 learner.critic_optimizer.zero_grad(set_to_none=True)
                 loss = torch.zeros((), device=policy.device)
-                for start in range(0, count, CRITIC_FIT_CHUNK):
-                    rows = slice(start, start + CRITIC_FIT_CHUNK)
+                for start in range(0, count, critic_chunk_size):
+                    rows = slice(start, start + critic_chunk_size)
                     chunk = CriticFeatures(*(getattr(features, name)[rows] for name in CRITIC_FEATURE_NAMES))
                     predictions = (
                         policy.values(chunk) if cfg.critic == "residual_scalar" else policy.value_logits(chunk)
