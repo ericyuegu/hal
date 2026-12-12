@@ -41,17 +41,19 @@ def validate_critic(kind: str, hidden_dim: int, depth: int) -> CriticKind:
 
 
 # The critic predicts a categorical distribution over evenly spaced returns and
-# trains on HL-Gauss targets (Farebrother et al., 2024). Stock-only returns with
-# a 30-second half-life, including KL costs, stay well inside this range;
-# targets outside it are clipped to the edge bins.
-VALUE_LIMIT = 600.0
+# trains on HL-Gauss targets (Farebrother et al., 2024). Symmetric support over
+# [-2400, 2400] preserves zero-mean uniform initialization while covering
+# high-lambda discounted KL costs and shaped 4-stock returns without clipping.
+VALUE_LIMIT = 2400.0
+VALUE_MIN = -VALUE_LIMIT
+VALUE_MAX = VALUE_LIMIT
 VALUE_BINS = 120
-VALUE_SIGMA = 0.75 * (2 * VALUE_LIMIT / VALUE_BINS)
+VALUE_SIGMA = 0.75 * ((VALUE_MAX - VALUE_MIN) / VALUE_BINS)
 
 
 def value_edges(device: torch.device) -> Tensor:
     # Built on the target device, because CUDA graph capture forbids host copies.
-    return torch.linspace(-VALUE_LIMIT, VALUE_LIMIT, VALUE_BINS + 1, device=device)
+    return torch.linspace(VALUE_MIN, VALUE_MAX, VALUE_BINS + 1, device=device)
 
 
 def value_centers(device: torch.device) -> Tensor:
@@ -69,7 +71,7 @@ def value_mean(logits: Tensor) -> Tensor:
 def value_targets(values: Tensor) -> Tensor:
     """Spread each clipped target as a Gaussian over the bins, then normalize."""
     edges = value_edges(values.device)
-    target = values.detach().float().clamp(-VALUE_LIMIT, VALUE_LIMIT)
+    target = values.detach().float().clamp(VALUE_MIN, VALUE_MAX)
     cdf = torch.erf((edges - target[..., None]) / (math.sqrt(2) * VALUE_SIGMA))
     mass = (cdf[..., 1:] - cdf[..., :-1]).clamp_min(0)
     return mass / mass.sum(-1, keepdim=True)
@@ -373,7 +375,7 @@ class SelfPlayTransformer(ActionSequenceTransformer):
         if opponent_queue.dtype not in (torch.int32, torch.int64):
             raise ValueError("opponent queue must contain integer controller factors")
         with torch.autocast(device_type=trunk_state.device.type, enabled=False):
-            features = decoder_rmsnorm(trunk_state.detach()).to(self.value_head.up.weight.dtype)
+            features = decoder_rmsnorm(trunk_state.detach().float()).to(self.value_head.up.weight.dtype)
             base = self.value_head(features).squeeze(-1).float()
             queue = self.codec.embed_frame(opponent_queue).detach().to(features.dtype)
             residual = self.critic(

@@ -79,9 +79,8 @@ Returned arrays are borrowed views, overwritten by the next step, reset or
 restore. `frame.columns` contains 71 fields with the dtypes declared by
 `hal.data.schema.MDS_PER_FRAME_DTYPES`. Additional arrays are `frame_id`,
 `applied_action`, `wire_inputs`, `reward`, `terminated`, `truncated` and `reset`.
-`records` exposes their packed storage for trace collection. The retained
-`chunk_frames` argument is accepted for existing callers but no longer controls
-native history storage; the caller owns history.
+`records` exposes their packed storage for trace collection; the caller owns
+history storage.
 
 The public native step API observes every slot, even when masked. HAL initializes
 private core slots at construction but keeps their public outputs masked until

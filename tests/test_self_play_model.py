@@ -17,7 +17,8 @@ from hal.models.action_sequence import ReturnConditioner
 from hal.models.action_sequence import SwiGLU
 from hal.models.action_sequence import TemporalBlock
 from hal.models.conditioning import ConditioningRanges
-from hal.models.self_play import VALUE_LIMIT
+from hal.models.self_play import VALUE_MAX
+from hal.models.self_play import VALUE_MIN
 from hal.models.self_play import DecoderPrecision
 from hal.models.self_play import SelfPlayTransformer
 from hal.models.self_play import validate_executed_offsets
@@ -167,12 +168,12 @@ def test_critic_distinguishes_queued_actions_by_offset() -> None:
 
 
 def test_hl_gauss_targets_keep_their_mean_and_clip_to_the_support() -> None:
-    values = torch.tensor([-170.0, 0.0, 33.3, 120.0, 595.0, 2000.0])
+    values = torch.tensor([-2500.0, -1800.0, -170.0, 0.0, 120.0, 2390.0, 3000.0])
     probabilities = value_targets(values)
-    torch.testing.assert_close(probabilities.sum(-1), torch.ones(6))
+    torch.testing.assert_close(probabilities.sum(-1), torch.ones(7))
     means = (probabilities * value_centers(probabilities.device)).sum(-1)
-    torch.testing.assert_close(means[:4], values[:4], rtol=0, atol=1e-3)
-    assert float(means[4]) < 595 and float(means[5]) <= VALUE_LIMIT
+    torch.testing.assert_close(means[1:5], values[1:5], rtol=0, atol=2e-3)
+    assert float(means[0]) >= VALUE_MIN and float(means[5]) < 2390 and float(means[6]) <= VALUE_MAX
     # Logits proportional to log target mass minimize the cross-entropy.
     best = probabilities.clamp_min(1e-30).log()
     worse = best.roll(1, -1)

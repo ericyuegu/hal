@@ -10,6 +10,7 @@ from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import fields
 from pathlib import Path
+from typing import Any
 from typing import TypedDict
 from typing import cast
 
@@ -29,11 +30,10 @@ from hal.models.self_play import validate_critic
 from hal.models.self_play import validate_decoder_precision
 from hal.representation.player_identity import vocabulary_from_checkpoint_buffer
 
-PROXY_SHA256 = "65e7e43e5cbb18a365a005922ec1cfd026ad807c045eae13b331f487b4ec82e6"
 EVALUATION_FORMAT = "hal.o65.evaluation.v4"
-CRITIC_PREFIXES = ("critic.", "critic_residual.")
-TRAINING_FORMAT = "hal.o65.training.v12"
-TRAINING_VERSION = 12
+CRITIC_PREFIXES = ("critic.",)
+TRAINING_FORMAT = "hal.o65.training.v13"
+TRAINING_VERSION = 13
 
 
 class CheckpointShard(TypedDict):
@@ -70,10 +70,8 @@ def read_training_manifest(manifest_path: Path) -> TrainingManifest:
         raise ValueError("checkpoint manifest schema changed")
     if manifest["experiment"] != "065_selfplay_ppo" or (manifest["format"], manifest["version"]) not in (
         (TRAINING_FORMAT, TRAINING_VERSION),
+        ("hal.o65.training.v12", 12),
         ("hal.o65.training.v11", 11),
-        ("hal.o65.training.v10", 10),
-        ("hal.o65.training.v9", 9),
-        ("hal.o65.training.v8", 8),
     ):
         raise ValueError("unsupported checkpoint identity")
     if type(manifest["version"]) is not int or type(manifest["update"]) is not int or manifest["update"] < 0:
@@ -135,14 +133,16 @@ def read_training_manifest(manifest_path: Path) -> TrainingManifest:
     return cast(TrainingManifest, manifest)
 
 
-def evaluation_actor_path(manifest_path: Path) -> Path:
-    """Resolve the actor in a published update-boundary training checkpoint."""
+def _load_manifest_actor(manifest_path: Path) -> tuple[Path, str, object]:
+    """Resolve, hash-verify, and deserialize the published actor in one pass."""
     manifest = read_training_manifest(manifest_path)
     actor: Path | None = None
+    digest = ""
     for shard in manifest["shards"]:
         if shard["role"] == "actor":
             actor = manifest_path.parent / shard["name"]
-            if sha256(actor) != shard["sha256"]:
+            digest = sha256(actor)
+            if digest != shard["sha256"]:
                 raise ValueError("checkpoint actor hash mismatch")
     if actor is None:
         raise ValueError("checkpoint has no published evaluation actor")
@@ -161,6 +161,12 @@ def evaluation_actor_path(manifest_path: Path) -> Path:
         {"training": expected["data_manifest_sha256"]},
     ):
         raise ValueError("checkpoint actor provenance mismatch")
+    return actor, digest, raw
+
+
+def evaluation_actor_path(manifest_path: Path) -> Path:
+    """Resolve the actor in a published update-boundary training checkpoint."""
+    actor, _, _ = _load_manifest_actor(manifest_path)
     return actor
 
 
@@ -204,6 +210,8 @@ def save_evaluation_checkpoint(
                 },
                 target,
             )
+            target.flush()
+            os.fsync(target.fileno())
         os.link(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -264,11 +272,13 @@ def load_evaluation_checkpoint(
     if decoder_precision is not None:
         validate_decoder_precision(decoder_precision)
     if path.suffix == ".json":
-        path = evaluation_actor_path(path)
-    digest = sha256(path)
-    raw = torch.load(path, map_location="cpu", weights_only=False)
+        path, digest, raw = _load_manifest_actor(path)
+    else:
+        digest = sha256(path)
+        raw = torch.load(path, map_location="cpu", weights_only=False)
     if not isinstance(raw, dict):
         raise ValueError("evaluation checkpoint must be a mapping")
+    raw = cast(dict[str, Any], raw)
     is_bc = isinstance(raw.get("cfg"), dict) and raw["cfg"].get("experiment_id") == "063_percentile_conditioning_v1"
     if is_bc:
         precision = "bf16" if decoder_precision is None else decoder_precision
@@ -292,7 +302,23 @@ def load_evaluation_checkpoint(
             group_head_dim=256,
             value_hidden_dim=128,
         )
-        if saved["architecture"] != {name: getattr(cfg, name) for name in saved["architecture"]}:
+        saved_arch = saved.get("architecture")
+        expected_arch = {
+            "d_model": cfg.d_model,
+            "n_layers": cfg.n_layers,
+            "n_heads": cfg.n_heads,
+            "temporal_d_model": cfg.temporal_d_model,
+            "temporal_layers": cfg.temporal_layers,
+            "temporal_heads": cfg.temporal_heads,
+            "temporal_ff_dim": cfg.temporal_ff_dim,
+            "group_head_dim": cfg.group_head_dim,
+            "value_hidden_dim": cfg.value_hidden_dim,
+        }
+        if (
+            not isinstance(saved_arch, dict)
+            or not expected_arch.keys() <= saved_arch.keys()
+            or any(not hasattr(cfg, name) or saved_arch[name] != getattr(cfg, name) for name in saved_arch)
+        ):
             raise ValueError("O63 proxy architecture differs")
         ranges = ConditioningRanges((math.log(0.01), math.log(100)), (8, 10), (2, 4))
         paths = source_stats_paths(tuple(saved["source_names"]), None)
@@ -368,11 +394,6 @@ def load_evaluation_checkpoint(
         decoder_precision=precision,
     )
     expected = model.state_dict()
-    if not is_bc and not any(name.startswith("critic.") for name in state):
-        # Actors from training format v10 and earlier carry a scalar residual critic.
-        # Evaluation plays only the actor, so a fresh critic replaces it.
-        state = {name: tensor for name, tensor in state.items() if not name.startswith("critic_residual.")}
-        state.update({name: tensor for name, tensor in expected.items() if name.startswith("critic.")})
     for name, tensor in state.items():
         if (
             name not in expected

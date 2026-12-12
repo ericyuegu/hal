@@ -156,6 +156,7 @@ class CapturedCall[T]:
             if pool.phase != "preparing":
                 raise ValueError("shared CUDA graph pool is closed to new operations")
         self.pool = pool
+        self.inference_mode = torch.is_inference_mode_enabled()
         self.grad_enabled = torch.is_grad_enabled()
         self.autocast_enabled = torch.is_autocast_enabled(self.device.type)
         self.autocast_dtype = torch.get_autocast_dtype(self.device.type)
@@ -177,7 +178,10 @@ class CapturedCall[T]:
             capture.wait_stream(current)
             try:
                 with torch.cuda.stream(capture):
-                    for _ in range(2):
+                    for iteration in range(2):
+                        if iteration:
+                            for target, original in zip(state, saved, strict=True):
+                                target.copy_(original)
                         if pool is None:
                             operation()
                         else:
@@ -187,6 +191,8 @@ class CapturedCall[T]:
                     warmup_done.synchronize()
                     self.preparation_seconds = time.perf_counter() - preparation_started
                     if pool is None:
+                        for target, original in zip(state, saved, strict=True):
+                            target.copy_(original)
                         self._capture(operation)
                     else:
                         pool.pending.append(self._capture_prepared)
@@ -211,10 +217,11 @@ class CapturedCall[T]:
         operation, self.operation = self.operation, None
         if operation is None or self.pool is None or self.pool.phase != "capturing":
             return
-        # A compiled operation guards the ambient autocast state, even when
-        # its body owns another autocast context.
+        # A compiled operation guards the ambient inference_mode and autocast state,
+        # even when its body owns another autocast context.
         with (
             torch.cuda.device(self.device),
+            torch.inference_mode(self.inference_mode),
             torch.set_grad_enabled(self.grad_enabled),
             torch.autocast(
                 self.device.type,
@@ -235,6 +242,11 @@ class CapturedCall[T]:
                     target.copy_(original)
 
     def __call__(self, inputs: tuple[Tensor, ...]) -> T:
+        if len(inputs) != len(self.inputs) or any(
+            source.shape != target.shape or source.dtype != target.dtype or source.device != target.device
+            for source, target in zip(inputs, self.inputs, strict=True)
+        ):
+            raise ValueError("CUDA graph input count, shape, dtype or device differs from capture")
         with torch.cuda.device(self.device):
             if self.pool is not None:
                 self.pool.check_stream()
@@ -245,16 +257,19 @@ class CapturedCall[T]:
             else:
                 current = torch.cuda.current_stream(self.device)
                 self.capture_stream.wait_stream(current)
-                with (
-                    torch.cuda.stream(self.capture_stream),
-                    torch.set_grad_enabled(self.grad_enabled),
-                    torch.autocast(
-                        self.device.type,
-                        dtype=self.autocast_dtype,
-                        enabled=self.autocast_enabled,
-                        cache_enabled=self.autocast_cache_enabled,
-                    ),
-                ):
-                    self.output = self.operation()
-                current.wait_stream(self.capture_stream)
+                try:
+                    with (
+                        torch.cuda.stream(self.capture_stream),
+                        torch.inference_mode(self.inference_mode),
+                        torch.set_grad_enabled(self.grad_enabled),
+                        torch.autocast(
+                            self.device.type,
+                            dtype=self.autocast_dtype,
+                            enabled=self.autocast_enabled,
+                            cache_enabled=self.autocast_cache_enabled,
+                        ),
+                    ):
+                        self.output = self.operation()
+                finally:
+                    current.wait_stream(self.capture_stream)
         return self.output

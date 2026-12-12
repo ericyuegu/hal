@@ -179,10 +179,13 @@ class DecisionDecoder:
             if ctx_pad is not None:
                 positions = torch.where(positions >= ctx_pad[:, None], positions, -1)
             history = KVMemory(
-                torch.stack((key, value)), positions, torch.full_like(delay, hidden.shape[1] - 1), self.model.cfg.L_ctx
+                torch.stack((key, value)),
+                positions,
+                torch.full_like(delay, hidden.shape[1] - 1),
+                max(self.model.cfg.L_ctx, hidden.shape[1]),
             )
-        if history.kv.shape[3] > capacity:
-            raise ValueError("decision history exceeds the prepared graph capacity")
+        if history.kv.shape[3] > capacity or history.positions.shape[1] != history.kv.shape[3]:
+            raise ValueError("decision history exceeds the prepared graph capacity or has mismatched positions")
         missing = bucket - batch
         inputs = (
             F.pad(hidden[:, -1:], (0, 0, 0, 0, 0, missing)),
@@ -220,6 +223,6 @@ class DecisionDecoder:
             output.actions[:batch].clone(),
             output.valid[:batch].clone(),
             output.log_probs[:batch].clone(),
-            tuple(value[:batch].clone() for value in output.distributions),
+            tuple(value[:batch].clone() for value in output.log_distributions),
             output.decoder_state[:batch].clone(),
         )

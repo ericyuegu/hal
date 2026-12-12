@@ -19,33 +19,45 @@ from hal.models.window_replay import ReplayOutput
 type ValueLogits = Callable[[ReplayCriticFeatures], Tensor | None]
 
 
-def _target_tensors(targets: ActorTargets) -> tuple[Tensor, ...]:
+def _target_tensors(targets: ActorTargets, *, use_log_ref: bool, use_weights: bool) -> tuple[Tensor, ...]:
+    reference = targets.reference_log_distributions if use_log_ref else targets.reference_distributions
+    if reference is None or len(reference) != 4:
+        raise ValueError("actor capture requires four reference distributions")
+    weights = (
+        targets.opponent_weights_WK
+        if use_weights and targets.opponent_weights_WK is not None
+        else torch.ones_like(targets.kl_coefficient_WK)
+    )
     return (
         targets.behavior_log_probs_WKF,
         targets.advantages_WK,
         targets.selected_WK,
         targets.kl_coefficient_WK,
-        *targets.reference_distributions,
+        *reference,
         targets.advantage_mean,
         targets.advantage_sigma,
         targets.denominator,
         targets.value_targets_WK,
         targets.value_coefficient,
+        weights,
     )
 
 
-def _targets(tensors: tuple[Tensor, ...]) -> ActorTargets:
+def _targets(tensors: tuple[Tensor, ...], *, use_log_ref: bool, use_weights: bool) -> ActorTargets:
+    reference = tensors[4:8]
     return ActorTargets(
         tensors[0],
         tensors[1],
         tensors[2],
         tensors[3],
-        tensors[4:8],
+        () if use_log_ref else reference,
         tensors[8],
         tensors[9],
         tensors[10],
         tensors[11],
         tensors[12],
+        opponent_weights_WK=tensors[13] if use_weights else None,
+        reference_log_distributions=reference if use_log_ref else None,
     )
 
 
@@ -56,7 +68,8 @@ class GraphedActorStep:
     emulate_precision_casts=True. Keep the trunk eager to meet Torch 2.11 proxy
     precision limits. Release earlier eager autograd graphs before capture,
     because their leaf gradient nodes retain the original CUDA stream.
-    Validate new inputs before backward, then clip and step the optimizer.
+    Capture validates initial targets; backward checks input shapes, dtypes and
+    gradient storage before replaying the graph.
     """
 
     def __init__(
@@ -76,17 +89,27 @@ class GraphedActorStep:
             raise ValueError("actor capture requires autograd outside inference_mode")
         if not inputs or not inputs[0].is_cuda or not parameters:
             raise ValueError("actor capture requires CUDA inputs and actor parameters")
-        if len(targets.reference_distributions) != 4:
+        self.use_log_ref = targets.reference_log_distributions is not None
+        self.use_weights = targets.opponent_weights_WK is not None
+        reference = targets.reference_log_distributions if self.use_log_ref else targets.reference_distributions
+        if reference is None or len(reference) != 4:
             raise ValueError("actor capture requires four reference distributions")
         device = inputs[0].device
         if any(not p.requires_grad or p.device != device for p in parameters):
             raise ValueError("actor parameters must require gradients on the input device")
         self.parameters = parameters
         self.input_count = len(inputs)
-        static = tuple(t.detach().clone() for t in (*inputs, *_target_tensors(targets)))
+        self._has_run = False
+        static = tuple(
+            t.detach().clone()
+            for t in (*inputs, *_target_tensors(targets, use_log_ref=self.use_log_ref, use_weights=self.use_weights))
+        )
         self.static_inputs = static
         with torch.no_grad():
-            validate_actor_targets(forward(static[: self.input_count]), _targets(static[self.input_count :]))
+            validate_actor_targets(
+                forward(static[: self.input_count]),
+                _targets(static[self.input_count :], use_log_ref=self.use_log_ref, use_weights=self.use_weights),
+            )
         # Graph replay writes into these gradient buffers at fixed addresses.
         original_gradients = tuple(p.grad for p in parameters)
         self.gradients = tuple(torch.zeros_like(p) for p in parameters)
@@ -101,13 +124,13 @@ class GraphedActorStep:
                 result = actor_loss(
                     output,
                     value_logits(output.features),
-                    _targets(static[self.input_count :]),
+                    _targets(static[self.input_count :], use_log_ref=self.use_log_ref, use_weights=self.use_weights),
                     clip_epsilon=clip_epsilon,
                 )
                 result.loss.backward()
             detached = ReplayOutput(
                 output.log_probs_WKF.detach(),
-                tuple(p.detach() for p in output.distributions),
+                tuple(p.detach() for p in output.log_distributions),
                 output.factor_mask_WKF,
                 output.features.detached(),
             )
@@ -115,7 +138,7 @@ class GraphedActorStep:
 
         ready = False
         try:
-            self.captured = CapturedCall(backward, static, device=device, pool=pool)
+            self.captured = CapturedCall(backward, static, self.gradients, device=device, pool=pool)
             ready = True
         finally:
             if not ready:
@@ -125,7 +148,11 @@ class GraphedActorStep:
     def backward(self, inputs: tuple[Tensor, ...], targets: ActorTargets) -> ActorLoss:
         if len(inputs) != self.input_count:
             raise ValueError("actor input count differs from capture")
-        values = (*inputs, *_target_tensors(targets))
+        if (targets.reference_log_distributions is not None) != self.use_log_ref:
+            raise ValueError("actor target reference representation differs from capture")
+        if (targets.opponent_weights_WK is not None) != self.use_weights:
+            raise ValueError("actor target opponent-weight mode differs from capture")
+        values = (*inputs, *_target_tensors(targets, use_log_ref=self.use_log_ref, use_weights=self.use_weights))
         if any(
             source.shape != target.shape or source.dtype != target.dtype or source.device != target.device
             for source, target in zip(values, self.static_inputs, strict=True)
@@ -136,14 +163,19 @@ class GraphedActorStep:
         ):
             raise ValueError("captured actor gradient storage changed; do not set gradients to None")
         result, _ = self.captured(values)
+        self._has_run = True
         return ActorLoss(*(getattr(result, field.name).clone() for field in fields(result)))
 
     def evaluation(self) -> ReplayOutput:
         """Copy the most recent replay's outputs without another model pass."""
+        if not self._has_run:
+            raise RuntimeError("actor evaluation requires a completed backward pass")
+        if self.captured.pool is not None:
+            self.captured.pool.check_stream()
         output = self.captured.output[1]
         return ReplayOutput(
             output.log_probs_WKF.clone(),
-            tuple(p.clone() for p in output.distributions),
+            tuple(p.clone() for p in output.log_distributions),
             output.factor_mask_WKF.clone(),
             ReplayCriticFeatures(*(getattr(output.features, field.name).clone() for field in fields(output.features))),
         )

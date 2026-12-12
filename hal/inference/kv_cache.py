@@ -9,7 +9,6 @@ import torch
 import torch.nn.functional as F
 from torch import Tensor
 
-from hal.inference.cuda_graph import CapturedCall
 from hal.models.action_sequence import ActionSequenceTransformer
 from hal.models.attention import Block
 from hal.models.attention import KVMemory
@@ -46,6 +45,7 @@ class KVCache:
         *,
         batch_size: int = 1,
         dtype: torch.dtype | None = None,
+        history_dtype: torch.dtype | None = None,
     ) -> None:
         if update_frames not in (1, 2, 4):
             raise ValueError("KV cache updates must contain one, two, or four frames")
@@ -58,6 +58,8 @@ class KVCache:
         self.batch_size = batch_size
         if dtype is None:
             dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+        if history_dtype is None:
+            history_dtype = dtype
         self.layers = tuple(
             torch.zeros(
                 2,
@@ -77,13 +79,11 @@ class KVCache:
             self.capacity,
             config.temporal_d_model // config.temporal_heads,
             device=device,
-            dtype=dtype,
+            dtype=history_dtype,
         )
         self.positions = torch.full((batch_size, self.capacity), -1, device=device, dtype=torch.long)
         self.next_position = torch.zeros((batch_size,), device=device, dtype=torch.long)
         self.hidden = torch.zeros(batch_size, 1, config.d_model, device=device, dtype=dtype)
-        self.updates: dict[int, CapturedCall] = {}
-        self.decoder: CapturedCall | None = None
 
     def reset(self, row: int | None = None) -> None:
         if row is None:
@@ -117,8 +117,6 @@ class KVCache:
         view.positions = self.positions[row : row + 1]
         view.next_position = self.next_position[row : row + 1]
         view.hidden = self.hidden[row : row + 1]
-        view.updates = {}
-        view.decoder = None
         return view
 
 
@@ -138,9 +136,7 @@ class KVCachePool:
             raise ValueError("stream capacity must be positive")
         self.capacity = stream_capacity
         self.storage = KVCache(model, max_update_frames, device, batch_size=stream_capacity, dtype=dtype)
-        self.scratch: dict[int, KVCache] = {}
-        if stream_capacity > 1:
-            self.scratch[1] = KVCache(model, max_update_frames, device, batch_size=1, dtype=dtype)
+        self.scratch: dict[int, KVCache] = {1: KVCache(model, max_update_frames, device, batch_size=1, dtype=dtype)}
         bucket = 2
         while bucket // 2 < stream_capacity:
             self.scratch[bucket] = KVCache(model, max_update_frames, device, batch_size=bucket, dtype=dtype)
@@ -247,10 +243,13 @@ def _append_tokens(model: ActionSequenceTransformer, x: Tensor, cache: KVCache) 
         x = x + block.mlp_scale * block.mlp(rmsnorm(x))
     hidden = rmsnorm(x)
     history = model.temporal.history_attention
-    key, value = history.key_value(F.rms_norm(hidden, (hidden.shape[-1],), eps=1e-6)).chunk(2, dim=-1)
+    history_bf16 = cache.history.dtype == torch.bfloat16
+    with torch.autocast(x.device.type, dtype=torch.bfloat16, enabled=history_bf16, cache_enabled=False):
+        history_input = hidden if history_bf16 else hidden.float()
+        key, value = history.key_value(F.rms_norm(history_input, (hidden.shape[-1],), eps=1e-6)).chunk(2, dim=-1)
     shape = (batch, count, history.n_heads, history.head_dim)
-    key = rotate_positions(key.view(shape), positions, history.rotary).transpose(1, 2)
-    value = value.view(shape).transpose(1, 2)
+    key = rotate_positions(key.view(shape), positions, history.rotary).transpose(1, 2).to(cache.history.dtype)
+    value = value.view(shape).transpose(1, 2).to(cache.history.dtype)
     append_kv_rows(cache.history, slots, torch.stack((key, value)))
     cache.hidden.copy_(hidden[:, -1:])
     cache.next_position.add_(count)
@@ -272,11 +271,12 @@ class BlockRestartCache:
         device: torch.device,
         *,
         dtype: torch.dtype | None = None,
+        history_dtype: torch.dtype | None = None,
     ) -> None:
         if model.cfg.L_ctx < 256 or model.cfg.attn_window:
             raise ValueError("block restart requires full causal attention and at least 256 context frames")
         self.model = model
-        self.cache = KVCache(model, 4, device, batch_size=batch_size, dtype=dtype)
+        self.cache = KVCache(model, 4, device, batch_size=batch_size, dtype=dtype, history_dtype=history_dtype)
         self.frames_in_block = torch.zeros(batch_size, device=device, dtype=torch.long)
 
     @property
@@ -332,9 +332,10 @@ class DualBlockRestartCache:
         device: torch.device,
         *,
         dtype: torch.dtype | None = None,
+        history_dtype: torch.dtype | None = None,
     ) -> None:
-        self.active = BlockRestartCache(model, batch_size, device, dtype=dtype)
-        self.next = BlockRestartCache(model, batch_size, device, dtype=dtype)
+        self.active = BlockRestartCache(model, batch_size, device, dtype=dtype, history_dtype=history_dtype)
+        self.next = BlockRestartCache(model, batch_size, device, dtype=dtype, history_dtype=history_dtype)
 
     def reset(self, row: int | None = None) -> None:
         self.active.reset(row)
@@ -374,8 +375,14 @@ def forward_tokens_with_block_handoff(
     """Append at most four frames, swapping per-stream caches at block boundaries."""
     if model.cfg.L_ctx < 256 or model.cfg.attn_window:
         raise ValueError("block handoff requires at least 256 frames and full causal attention")
-    if active is secondary or active.batch_size != secondary.batch_size or active.window != secondary.window:
-        raise ValueError("block handoff requires distinct caches with matching geometry")
+    if (
+        active is secondary
+        or active.batch_size != secondary.batch_size
+        or active.window != secondary.window
+        or active.capacity != secondary.capacity
+        or active.hidden.dtype != secondary.hidden.dtype
+    ):
+        raise ValueError("block handoff requires distinct caches with matching geometry and dtype")
     if tokens.ndim != 3 or not 1 <= tokens.shape[1] <= 4 or tokens.shape[0] != active.batch_size:
         raise ValueError("block handoff input must be [B, 1..4, d_model]")
     outputs: list[Tensor] = []

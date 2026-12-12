@@ -5,6 +5,7 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -53,7 +54,7 @@ def current_identity(source_sha256: str, device: torch.device) -> CacheIdentity:
 
 
 def _publish(path: Path, payload: bytes) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.partial")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.partial")
     try:
         with temporary.open("wb") as output:
             output.write(payload)
@@ -79,7 +80,7 @@ class CompileCache:
         if metadata.exists():
             if metadata.read_bytes() != identity.encoded():
                 raise ValueError("compiler cache identity mismatch")
-        elif any(self.directory.iterdir()):
+        elif any(not child.name.endswith(".partial") for child in self.directory.iterdir()):
             raise ValueError("compiler cache has no identity")
         else:
             _publish(metadata, identity.encoded())

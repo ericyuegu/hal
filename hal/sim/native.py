@@ -32,7 +32,7 @@ _SNAPSHOT_MAGIC = b"HALMSL03"
 _LIFECYCLE_LOCK = threading.Lock()
 _OBSERVATION_SCHEMA = "hal.flat.numeric.v1"
 _ACTION_SCHEMA = "hal.controller.v1"
-_STAGE_TO_NATIVE = {8: 2, 18: 3, 6: 8, 26: 28, 24: 31, 25: 32}
+STAGE_TO_NATIVE = {8: 2, 18: 3, 6: 8, 26: 28, 24: 31, 25: 32}
 _PLAYER_FIELDS = (
     "position_x",
     "position_y",
@@ -221,7 +221,7 @@ def _read_config(value: object) -> NativeMatch:
 
 
 def _validate_match(config: NativeMatch) -> None:
-    if type(config.stage) is not int or config.stage not in _STAGE_TO_NATIVE:
+    if type(config.stage) is not int or config.stage not in STAGE_TO_NATIVE:
         raise ValueError(f"unsupported HAL stage {config.stage!r}")
     if type(config.seed) is not int or not 0 <= config.seed <= 0xFFFFFFFF:
         raise ValueError("seed must be a uint32")
@@ -285,16 +285,9 @@ class NativeRolloutBatch:
     for asynchronous readers before overwriting output.
     """
 
-    def __init__(
-        self, data_dir: Path, batch_size: int, *, chunk_frames: int = 256, records: NDArray | None = None
-    ) -> None:
-        if (
-            type(batch_size) is not int
-            or not 0 < batch_size <= 0xFFFFFFFF
-            or type(chunk_frames) is not int
-            or chunk_frames <= 0
-        ):
-            raise ValueError("batch_size and chunk_frames must be positive integers")
+    def __init__(self, data_dir: Path, batch_size: int, *, records: NDArray | None = None) -> None:
+        if type(batch_size) is not int or not 0 < batch_size <= 0xFFFFFFFF:
+            raise ValueError("batch_size must be a positive integer")
         sim = importlib.import_module("melee_sim")
         if sim.abi_version() != _ABI_VERSION:
             raise RuntimeError(f"melee_sim ABI {_ABI_VERSION} is required")
@@ -379,7 +372,7 @@ class NativeRolloutBatch:
     def _native_config(self, config: NativeMatch) -> native_bridge.MatchConfig:
         _validate_match(config)
         result = native_bridge.MatchConfig()
-        result.stage = _STAGE_TO_NATIVE[config.stage]
+        result.stage = STAGE_TO_NATIVE[config.stage]
         result.random_seed = config.seed
         result.max_frame = config.max_frame
         result.damage_ratio = config.damage_ratio

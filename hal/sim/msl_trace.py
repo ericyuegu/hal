@@ -47,7 +47,7 @@ def to_msltrace(columns: NDArray[np.uint32], applied_actions: NDArray[np.float32
     """Return dense MSLTRACE1 keyframes, including both players' applied inputs."""
     stages = column_values(columns, "stage")
     count = len(columns)
-    if count == 0 or len(np.unique(stages)) != 1 or int(stages[0]) not in native._STAGE_TO_NATIVE:
+    if count == 0 or len(np.unique(stages)) != 1 or int(stages[0]) not in native.STAGE_TO_NATIVE:
         raise ValueError("trace needs one supported native stage and at least one frame")
     if (
         applied_actions.dtype != np.float32
@@ -59,8 +59,14 @@ def to_msltrace(columns: NDArray[np.uint32], applied_actions: NDArray[np.float32
         raise ValueError("applied actions must be finite native float32[T,2,14] inputs")
     characters = [column_values(columns, f"p{side}_character") for side in (1, 2)]
     for character in characters:
-        if len(np.unique(character)) != 1 or not 0 <= int(character[0]) <= 26 or int(character[0]) == 11:
-            raise ValueError("trace needs constant supported native characters")
+        unique = {int(value) for value in np.unique(character)}
+        # Allow Zelda (18) <-> Sheik (19) transforms within one match.
+        if (
+            not unique
+            or any(not 0 <= value <= 26 or value == 11 for value in unique)
+            or (len(unique) > 1 and unique != {18, 19})
+        ):
+            raise ValueError("trace needs supported native characters")
     players: list[list[list[float | int]]] = []
     inputs: list[list[list[object]]] = []
     for side in range(2):
@@ -87,11 +93,14 @@ def to_msltrace(columns: NDArray[np.uint32], applied_actions: NDArray[np.float32
         input_rows: list[list[object]] = []
         age = 0
         for frame in range(count):
-            age = age + 1 if frame and values["action"][frame] == values["action"][frame - 1] else 0
+            action_id = values["action"][frame]
+            masked_action = action_id == MASK_INT32
+            age = age + 1 if frame and not masked_action and action_id == values["action"][frame - 1] else 0
             available = {
                 name: float(value[frame]) if np.isfinite(value[frame]) and value[frame] != MASK_INT32 else 0.0
                 for name, value in values.items()
             }
+            stock_masked = values["stock"][frame] == MASK_INT32
             rows.append(
                 [
                     int(characters[side][frame]),
@@ -107,7 +116,7 @@ def to_msltrace(columns: NDArray[np.uint32], applied_actions: NDArray[np.float32
                     int(available["jumps_used"]),  # Native uses this historical name for jumps left.
                     available["hitlag_left"],
                     int(available["hurtbox_state"]),
-                    int(available["stock"] == 0),
+                    int(not stock_masked and available["stock"] == 0),
                 ]
             )
             action = applied_actions[frame, side]
@@ -116,14 +125,16 @@ def to_msltrace(columns: NDArray[np.uint32], applied_actions: NDArray[np.float32
                 for name, value in zip(ACTION_CHANNELS[6:], action[6:], strict=True)
                 if value > 0.5
             )
-            input_rows.append([0, frame, [buttons, *map(float, action[:4]), *map(float, action[4:6])]])
+            l_trigger = 1.0 if (buttons & BUTTON_BITS["l"]) else float(action[4])
+            r_trigger = 1.0 if (buttons & BUTTON_BITS["r"]) else float(action[5])
+            input_rows.append([0, frame, [buttons, *map(float, action[:4]), l_trigger, r_trigger]])
         players.append(rows)
         inputs.append(input_rows)
     return {
         "format": "MSLTRACE1",
         "schemaVersion": 1,
         "match": {
-            "stageId": native._STAGE_TO_NATIVE[int(stages[0])],
+            "stageId": native.STAGE_TO_NATIVE[int(stages[0])],
             "numPlayers": 2,
             "isTeams": False,
             "players": [{"charId": int(c[0]), "port": i + 1} for i, c in enumerate(characters)],

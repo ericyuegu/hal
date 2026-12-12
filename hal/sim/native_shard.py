@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable
 from collections.abc import Sequence
@@ -51,6 +52,8 @@ class NativeShard:
             raise ValueError("cpu must be in the caller's allowed CPU set")
         self._executor = ThreadPoolExecutor(max_workers=1, initializer=_bind_cpu, initargs=(cpu,))
         self._closed = False
+        self._pending_lock = threading.Lock()
+        self._pending_ready: set[Future[None]] = set()
         self.last_step_seconds = 0.0
         try:
             self._batch = self._executor.submit(
@@ -133,13 +136,25 @@ class NativeShard:
             or not output.flags.writeable
         ):
             raise ValueError("packed step requires FP32 host inputs, bool lanes and matching staging records")
-        return self._executor.submit(self._step_packed, actions, mask.copy(), output, ready)
+        with self._pending_lock:
+            self._check_open()
+            self._pending_ready.add(ready)
+        try:
+            return self._executor.submit(self._step_packed, actions, mask.copy(), output, ready)
+        except BaseException:
+            with self._pending_lock:
+                self._pending_ready.discard(ready)
+            raise
 
     def _step_packed(
         self, actions: NDArray[np.float32], active: NDArray[np.bool_], output: NDArray, ready: Future[None]
     ) -> PackedStep:
         started = time.perf_counter()
-        ready.result()
+        try:
+            ready.result()
+        finally:
+            with self._pending_lock:
+                self._pending_ready.discard(ready)
         input_wait = time.perf_counter() - started
         simulator = packing = 0.0
         count = 0
@@ -158,6 +173,7 @@ class NativeShard:
             packing += time.perf_counter() - before
             count += 1
         wall = time.perf_counter() - started
+        self.last_step_seconds = simulator
         return PackedStep(
             count, started, wall, simulator, packing, input_wait, wall - simulator - packing - input_wait
         )
@@ -202,12 +218,21 @@ class NativeShard:
         return self._batch.restore_many(lanes, states)
 
     def close(self) -> None:
-        if not self._closed:
+        with self._pending_lock:
+            if self._closed:
+                return
             self._closed = True
-            try:
-                self._executor.submit(self._batch.close).result()
-            finally:
-                self._executor.shutdown(wait=True)
+            pending = tuple(self._pending_ready)
+            self._pending_ready.clear()
+        # Unblock any queued _step_packed waiting on an unresolved ready future
+        # so the single worker thread can run _batch.close without deadlocking.
+        for ready in pending:
+            if not ready.done():
+                ready.set_exception(RuntimeError("NativeShard closed before inputs became ready"))
+        try:
+            self._executor.submit(self._batch.close).result()
+        finally:
+            self._executor.shutdown(wait=True)
 
     def __enter__(self) -> Self:
         return self

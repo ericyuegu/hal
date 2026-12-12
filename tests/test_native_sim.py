@@ -98,7 +98,7 @@ def _matches(batch_size: int) -> tuple[native.NativeMatch, ...]:
 
 
 def test_reset_projects_typed_71_fields_with_port_and_item_order(fake_sim: Path) -> None:
-    with native.NativeRolloutBatch(fake_sim, 2, chunk_frames=2) as batch:
+    with native.NativeRolloutBatch(fake_sim, 2) as batch:
         assert batch.manifest_sha256 == hashlib.sha256((fake_sim / "raw" / "manifest.json").read_bytes()).hexdigest()
         assert batch.library_sha256 == hashlib.sha256((fake_sim.parent / "libmelee_core.so").read_bytes()).hexdigest()
         frame = batch.reset(_matches(2), np.array([True, False]))
@@ -117,7 +117,7 @@ def test_reset_projects_typed_71_fields_with_port_and_item_order(fake_sim: Path)
 
 
 def test_step_quantizes_all_channels_routes_roster_rewards_and_masks(fake_sim: Path) -> None:
-    with native.NativeRolloutBatch(fake_sim, 2, chunk_frames=2) as batch:
+    with native.NativeRolloutBatch(fake_sim, 2) as batch:
         batch.reset(_matches(2), np.array([True, True]))
         actions = np.zeros((2, 2, ACTION_DIM), dtype=np.float32)
         actions[0, 0, 0] = -0.5
@@ -156,7 +156,7 @@ def test_step_quantizes_all_channels_routes_roster_rewards_and_masks(fake_sim: P
 
 
 def test_save_restore_replays_same_branch_and_validates_identity(fake_sim: Path) -> None:
-    with native.NativeRolloutBatch(fake_sim, 1, chunk_frames=2) as batch:
+    with native.NativeRolloutBatch(fake_sim, 1) as batch:
         match = _matches(1)
         batch.reset(match, np.array([True]))
         action = np.zeros((1, 2, ACTION_DIM), dtype=np.float32)
@@ -222,7 +222,7 @@ def test_all_buttons_and_half_step_axis_quantization(fake_sim: Path) -> None:
 
 
 def test_supported_stage_ids_match_pinned_libmelee() -> None:
-    for hal_stage, slippi_stage in native._STAGE_TO_NATIVE.items():
+    for hal_stage, slippi_stage in native.STAGE_TO_NATIVE.items():
         assert int(slp_stage_to_libmelee(slippi_stage).value) == hal_stage
 
 
