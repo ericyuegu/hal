@@ -174,7 +174,8 @@ def test_real_bootstrap30_checkpoint_conditioning_and_cache_parity(dtype: torch.
 
 
 @pytest.mark.parametrize(
-    ("kind", "width", "depth"), [("hl_gauss", 128, 0), ("residual_scalar", 128, 0), ("hl_gauss", 512, 3)]
+    ("kind", "width", "depth"),
+    [("hl_gauss", 128, 0), ("residual_scalar", 128, 0), ("hl_gauss", 512, 3), ("residual_scalar", 512, 3)],
 )
 def test_real_bootstrap30_checkpoint_loads_with_each_ablation_critic(kind: CriticKind, width: int, depth: int) -> None:
     source = os.environ.get("HAL_O65_PROXY_CHECKPOINT")
