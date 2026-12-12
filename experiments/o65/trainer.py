@@ -90,7 +90,7 @@ class TrainConfig:
     # A 30-second half-life covers about one stock exchange.
     gamma: float = 2 ** (-1 / 1800)
     damage_reward: float = 0.0
-    lane_layout: Literal["anchor_heavy", "self_play_heavy"] = "anchor_heavy"
+    lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only"] = "anchor_heavy"
     league_selection: Literal["pfsp", "latest", "exploiters"] = "pfsp"
     exploiter_stagger: int = 64
     exploiter_retire_share: float = 0.7
@@ -141,10 +141,12 @@ class TrainConfig:
 
     def __post_init__(self) -> None:
         _check_discount("gamma", self.gamma)
-        if self.lane_layout not in ("anchor_heavy", "self_play_heavy"):
+        if self.lane_layout not in ("anchor_heavy", "self_play_heavy", "reference_only"):
             raise ValueError("unsupported lane layout")
         if self.league_selection not in ("pfsp", "latest", "exploiters"):
             raise ValueError("unsupported league selection")
+        if self.lane_layout == "reference_only" and self.league_selection != "latest":
+            raise ValueError("reference-only play has no opponent selection")
         if self.league_selection == "exploiters" and self.lane_layout != "anchor_heavy":
             raise ValueError("exploiters require anchor_heavy lanes")
         if (
@@ -1914,7 +1916,12 @@ class Trainer:
         )
         # Rotate only after completed PPO updates, never on the final critic-warmup update.
         ppo_updates = self.update - self.config.critic_warmup_updates
-        if not was_warming and ppo_updates > 0 and ppo_updates % self.config.snapshot_interval == 0:
+        if (
+            self.config.lane_layout != "reference_only"
+            and not was_warming
+            and ppo_updates > 0
+            and ppo_updates % self.config.snapshot_interval == 0
+        ):
             snapshot_started = time.perf_counter()
             rotated = self.rotate_league()
             if self.policy.device.type == "cuda":

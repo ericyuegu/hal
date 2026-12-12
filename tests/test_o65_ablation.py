@@ -200,3 +200,12 @@ def test_dense_fox_delay_grid_controls_percentile_prior(delay: int) -> None:
     assert high[high.index("--matchup") + 1 : high.index("--training.actor-lr")] == ["1", "1"]
     assert flags["--training.actor-lr"] == "3e-5"
     assert flag_values(center) == flags | {"--percentile-alpha": "3", "--percentile-beta": "3"}
+
+
+def test_fox1_best_response_control_starts_from_identical_weights() -> None:
+    fixed = flag_values(arm_command("fox1-fixed"))
+    live = flag_values(arm_command("fox1-self"))
+    assert fixed == live | {"--training.lane-layout": "reference_only", "--trace-matches": "0"}
+    assert fixed["--checkpoint"] == str(pilot.FOX1_CHECKPOINT)
+    assert fixed["--fixed-percentile"] == "0.95"
+    assert fixed["--fixed-lambda"] == "0.1"

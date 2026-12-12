@@ -25,8 +25,21 @@ from hal.training.self_play_publication import compact_checkpoints
 
 ROOT = Path(__file__).resolve().parents[2]
 ArmName = Literal[
-    "old", "reward", "critic", "scale", "matchup", "exploiters", "d8-high", "d18-high", "d8-center", "d18-center"
+    "old",
+    "reward",
+    "critic",
+    "scale",
+    "matchup",
+    "exploiters",
+    "d8-high",
+    "d18-high",
+    "d8-center",
+    "d18-center",
+    "fox1-fixed",
+    "fox1-self",
 ]
+FOX1_SHA256 = "84333e509413cd94c889c00dfa15563ea3f791e2d922194f231dd932ed67902d"
+FOX1_CHECKPOINT = Path("/o65-results/fox1-fox-ditto/pilot/train/checkpoints") / f"{FOX1_SHA256}.actor.pt"
 DENSE_CHECKPOINT = Path("/o65-results/pi-ref-dense/final.pt")
 DENSE_SHA256 = "29b9d5311e0430213ea2ec0b933299c2ea4eb15327bea4a5570b485c7bb35606"
 
@@ -34,7 +47,7 @@ DENSE_SHA256 = "29b9d5311e0430213ea2ec0b933299c2ea4eb15327bea4a5570b485c7bb35606
 @dataclasses.dataclass(frozen=True, slots=True)
 class Arm:
     name: ArmName
-    lane_layout: Literal["self_play_heavy", "anchor_heavy"] = "self_play_heavy"
+    lane_layout: Literal["self_play_heavy", "anchor_heavy", "reference_only"] = "self_play_heavy"
     league_selection: Literal["latest", "pfsp", "exploiters"] = "latest"
     snapshot_interval: int = 256
     opponent_weight_power: float = 0
@@ -45,6 +58,7 @@ class Arm:
     critic_depth: int = 0
     advantage_scale: Literal["batch", "warmup"] = "batch"
     fox_delay: int | None = None
+    start_from_fox1: bool = False
     percentile_alpha: float = 5
     percentile_beta: float = 1.3
 
@@ -79,6 +93,8 @@ ARMS = (
 
 
 DELAY_ARMS = (
+    Arm("fox1-fixed", fox_delay=8, start_from_fox1=True, lane_layout="reference_only"),
+    Arm("fox1-self", fox_delay=8, start_from_fox1=True),
     Arm("d8-high", fox_delay=8),
     Arm("d18-high", fox_delay=18),
     Arm("d8-center", fox_delay=8, percentile_alpha=3, percentile_beta=3),
@@ -145,12 +161,14 @@ def training_command(
             "ablation arms require four groups of 1024 matches, 672 updates and 32-update checkpoints/warmup"
         )
     delay = treatment.fox_delay if treatment is not None else None
+    fox1 = treatment is not None and treatment.start_from_fox1
+    checkpoint = delivery / "payloads/final.pt" if delay is None else DENSE_CHECKPOINT
     command = [
         python,
         str(root / "experiments/065_selfplay_ppo.py"),
         "train",
         "--checkpoint",
-        str(delivery / "payloads/final.pt" if delay is None else DENSE_CHECKPOINT),
+        str(FOX1_CHECKPOINT if fox1 else checkpoint),
         "--sampler",
         str(root / "experiments/o65/pilot-sampler.json"),
         "--data-dir",
@@ -209,11 +227,13 @@ def training_command(
                 "--percentile-beta",
                 str(treatment.percentile_beta),
                 "--trace-matches",
-                "4",
+                "0" if treatment.lane_layout == "reference_only" else "4",
             )
         )
     if delay is not None:
         command.extend(("--fixed-delay", str(delay), "--matchup", "1", "1", "--training.actor-lr", "3e-5"))
+    if fox1:
+        command.extend(("--fixed-percentile", "0.95", "--fixed-lambda", "0.1"))
     if compile_cache is not None:
         command.extend(("--compile-cache", str(compile_cache)))
     return command
@@ -417,7 +437,10 @@ def main(args: Args) -> None:
     output.mkdir(parents=True, exist_ok=args.resume)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if args.arm is not None and get_arm(args.arm).fox_delay is not None:
-        if sha256(DENSE_CHECKPOINT) != DENSE_SHA256:
+        if get_arm(args.arm).start_from_fox1:
+            if sha256(FOX1_CHECKPOINT) != FOX1_SHA256:
+                raise ValueError("Fox1 actor hash mismatch")
+        elif sha256(DENSE_CHECKPOINT) != DENSE_SHA256:
             raise ValueError("dense O63 checkpoint hash mismatch")
     bind_pilot_identity(output, sha, tiny=args.tiny, arm=args.arm, sweep=args.sweep)
     available = (
