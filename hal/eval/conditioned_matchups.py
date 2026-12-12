@@ -265,9 +265,13 @@ def score_match(
     events["frame_budget"] = float(stop_reason == "frame_budget")
     events["match_minutes"] = minutes
     net = stocks[focal_port] - stocks[3 - focal_port]
-    won = stocks[focal_port] > 0 if stop_reason == "terminal" else None
-    if stop_reason == "terminal" and (stocks[1] == 0) == (stocks[2] == 0):
-        raise ValueError("terminal match must have exactly one surviving player")
+    if stop_reason == "terminal":
+        if stocks[1] > 0 and stocks[2] > 0:
+            raise ValueError("terminal match must eliminate at least one player")
+        # Simultaneous last-stock double-KO leaves both players at zero stocks (unscored draw).
+        won: bool | None = None if stocks[1] == stocks[2] else stocks[focal_port] > 0
+    else:
+        won = None
     return EvaluationMatch(
         simulator,
         pair,
@@ -647,7 +651,9 @@ def _replay_labels(
     for role, (checkpoint, condition) in enumerate(zip(checkpoints, conditions, strict=True)):
         port = focal_port if role == 0 else 3 - focal_port
         condition_hash = hashlib.sha256(json.dumps(asdict(condition), sort_keys=True).encode()).hexdigest()[:6]
-        labels[port] = f"{'RL' if role == 0 else 'REF'}-{checkpoint.checkpoint_sha256[:8]}-{condition_hash}"
+        # O65 actors record their reference; the reference itself records its own digest.
+        reference = checkpoint.provenance.get("reference_sha256") == checkpoint.checkpoint_sha256
+        labels[port] = f"{'REF' if reference else 'RL'}-{checkpoint.checkpoint_sha256[:8]}-{condition_hash}"
     return labels
 
 
@@ -825,14 +831,12 @@ def evaluate(
         "history_mode": history_mode,
         "execution": execution,
         "dolphin_workers": dolphin_workers,
-        "u_star": 0.95,
-        "treatment": "current snapshot at the declared identity, lambda, D, R and history mode",
+        "treatment": "current snapshot at the declared identity, lambda, D, R, percentile and history mode",
         "control": "frozen anchor snapshots at their declared conditioning",
         "invariant_inputs": [
             "policy sampling seeds",
             "fresh four-stock zero-percent starts",
             "paired port orientations",
-            "u_star=0.95",
             "feature statistics",
             "simulator builds",
         ],
@@ -847,7 +851,7 @@ def evaluate(
             "platform": platform.platform(),
             "torch": torch.__version__,
             "cuda": torch.version.cuda,
-            "gpu": torch.cuda.get_device_name() if device.startswith("cuda") else None,
+            "gpu": torch.cuda.get_device_name(torch.device(device)) if device.startswith("cuda") else None,
         },
         "checkpoint_provenance": focal.provenance,
         "anchor_provenance": [anchor.provenance for anchor in frozen],

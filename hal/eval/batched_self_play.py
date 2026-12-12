@@ -12,6 +12,7 @@ from torch import Tensor
 
 from hal.data.feature_stats import FeatureStats
 from hal.data.schema import MDS_PER_FRAME_DTYPES
+from hal.eval.self_play_policy import PercentileWalk
 from hal.eval.self_play_policy import PlayerCondition
 from hal.eval.self_play_policy import evaluation_uniforms
 from hal.inference.column_context import PackedColumnContextBuilder
@@ -77,12 +78,26 @@ class BatchedSelfPlayModel:
         self.log_lambda = torch.tensor(
             [math.log(stream.condition.lambda_value) for stream in streams], device=self.device
         )
-        model.ranges.normalize(self.log_lambda, self.delays, self.replans)
+        self.percentiles = torch.tensor([stream.condition.percentile for stream in streams], device=self.device)
+        self.walks = {
+            row: PercentileWalk(stream.condition.percentile_process, stream.seed, stream.logical_player)
+            for row, stream in enumerate(streams)
+            if stream.condition.percentile_process is not None
+        }
+        model.ranges.normalize(self.log_lambda, self.delays, self.replans, percentile=self.percentiles)
         configurations = tuple(dict.fromkeys((stream.condition.delay, stream.condition.replan) for stream in streams))
         self.decoder = DecisionDecoder(model, configurations, compiled=compiled)
         self.builder = PackedColumnContextBuilder(statistics, OBSERVATION_FIELDS, self.device)
-        self.active = KVCache(model, 4, self.device, batch_size=len(streams), dtype=torch.float32)
-        self.secondary = KVCache(model, 4, self.device, batch_size=len(streams), dtype=torch.float32)
+        cache_dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+        history_dtype = (
+            torch.bfloat16 if self.device.type == "cuda" and model.decoder_precision == "bf16" else torch.float32
+        )
+        self.active = KVCache(
+            model, 4, self.device, batch_size=len(streams), dtype=cache_dtype, history_dtype=history_dtype
+        )
+        self.secondary = KVCache(
+            model, 4, self.device, batch_size=len(streams), dtype=cache_dtype, history_dtype=history_dtype
+        )
         neutral = model.codec.quantize(torch.zeros(1, ACTION_DIM, device=self.device))[0]
         self.queue = neutral.expand(len(streams), self.decoder.max_delay + 4, 4).clone()
         self.neutral = neutral
@@ -96,8 +111,11 @@ class BatchedSelfPlayModel:
         observed = self.model.codec.quantize(
             actions[torch.arange(len(self.streams), device=self.device), 0, self.sides]
         )
-        tokens = self.model.context_tokens(features, observed[:, None])
-        hidden = forward_tokens_with_block_handoff(self.model, tokens, self.active, self.secondary)
+        with torch.autocast(
+            self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda", cache_enabled=False
+        ):
+            tokens = self.model.context_tokens(features, observed[:, None])
+            hidden = forward_tokens_with_block_handoff(self.model, tokens, self.active, self.secondary)
         return hidden, observed
 
     @torch.inference_mode()
@@ -120,41 +138,49 @@ class BatchedSelfPlayModel:
             if frame_id is None:
                 continue
             previous = self.last_frame[row]
-            if self.missing[row] and not explicit_reset:
+            if previous is not None and self.missing[row] and not explicit_reset:
                 raise ValueError("a missing evaluation stream must reset before returning")
             if explicit_reset or previous is None:
                 resets.append(row)
             elif frame_id != previous + 1:
                 raise ValueError("O65 observations must be consecutive; mark episode resets explicitly")
-        for row, frame_id in enumerate(frame_ids):
-            self.missing[row] = frame_id is None
-            if frame_id is not None:
-                self.last_frame[row] = frame_id
-        self.frames[resets] = 0
         reset_mask = torch.zeros(batch, dtype=torch.bool, device=self.device)
         if resets:
-            reset_at = torch.tensor(resets, device=self.device)
-            reset_mask[reset_at] = True
-            self.queue[reset_at] = self.neutral
-            for row in resets:
-                self.active.reset(row)
-                self.secondary.reset(row)
+            reset_mask[torch.tensor(resets, device=self.device)] = True
         inputs = (
             torch.from_numpy(records).to(self.device),
             torch.from_numpy(actions).to(self.device),
             reset_mask,
         )
-        if self.compiled and self.device.type == "cuda":
-            if self.append_graph is None:
-                static = tuple(value.clone() for value in inputs)
-                self.append_graph = CapturedCall(
-                    lambda: self._append(*static),
-                    static,
-                    device=self.device,
+        if self.compiled and self.device.type == "cuda" and self.append_graph is None:
+            static = tuple(value.clone() for value in inputs)
+            self.append_graph = CapturedCall(
+                lambda: self._append(*static),
+                static,
+                (*self.active.buffers(), *self.secondary.buffers()),
+                device=self.device,
+            )
+        for row, frame_id in enumerate(frame_ids):
+            self.missing[row] = frame_id is None
+            if frame_id is not None:
+                self.last_frame[row] = frame_id
+        self.frames[resets] = 0
+        if self.walks:
+            for row in resets:
+                if row in self.walks:
+                    self.walks[row].reset()
+            moved = [row for row in self.walks if frame_ids[row] is not None]
+            if moved:
+                self.percentiles[moved] = torch.tensor(
+                    [self.walks[row].step() for row in moved], device=self.device, dtype=self.percentiles.dtype
                 )
-                # The first capture has no ingested history to preserve.
-                self.active.reset()
-                self.secondary.reset()
+        if resets:
+            reset_at = torch.tensor(resets, device=self.device)
+            self.queue[reset_at] = self.neutral
+            for row in resets:
+                self.active.reset(row)
+                self.secondary.reset(row)
+        if self.append_graph is not None:
             hidden, observed = self.append_graph(inputs)
         else:
             hidden, observed = self._append(*inputs)
@@ -187,6 +213,7 @@ class BatchedSelfPlayModel:
                 sampled_offsets=count,
                 history=KVMemory(memory.kv[:, at], memory.positions[at], memory.query_position[at], memory.window),
                 validate=False,
+                percentile=self.percentiles[at],
             )
             offsets = self.delays[at, None] + torch.arange(count, device=self.device)[None]
             self.queue[at[:, None], offsets] = torch.where(
@@ -194,8 +221,8 @@ class BatchedSelfPlayModel:
             )
             for index, row in enumerate(ready):
                 condition = self.streams[row].condition
-                self.last_sampled[self.streams[row].slot] = output.actions[index, : condition.replan]
-                self.last_log_probs[self.streams[row].slot] = output.log_probs[index, : condition.replan]
+                self.last_sampled[self.streams[row].slot] = output.actions[index, : condition.replan].clone()
+                self.last_log_probs[self.streams[row].slot] = output.log_probs[index, : condition.replan].clone()
         due = self.model.codec.dequantize(self.queue[:, 0]).float().cpu().numpy()
         self.queue[:, :-1] = self.queue[:, 1:].clone()
         self.queue[:, -1] = self.neutral
@@ -213,7 +240,7 @@ class BatchedSelfPlayPolicy:
 
     @property
     def runtime_spec(self) -> PolicyRuntimeSpec:
-        return PolicyRuntimeSpec(256, 1, 1, 0, ACTION_DIM, observed_actions=True)
+        return PolicyRuntimeSpec(self.models[0].model.cfg.L_ctx, 1, 1, 0, ACTION_DIM, observed_actions=True)
 
     def plan_rows(self, rows: Mapping[Slot, Sequence[ObservationRow]]) -> Mapping[Slot, np.ndarray]:
         if not rows or not self.slots.issuperset(rows) or any(len(values) != 1 for values in rows.values()):

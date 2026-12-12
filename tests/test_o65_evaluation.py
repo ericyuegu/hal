@@ -11,6 +11,7 @@ import melee
 import numpy as np
 import pytest
 import torch
+from scipy.special import betaincinv
 
 from hal.data.feature_stats import FeatureStats
 from hal.data.feature_stats import consolidate_key
@@ -21,14 +22,18 @@ from hal.eval.batched_self_play import EvaluationStream
 from hal.eval.conditioned_matchups import EvaluationMatch
 from hal.eval.conditioned_matchups import EvaluationSet
 from hal.eval.conditioned_matchups import EvaluationStart
+from hal.eval.conditioned_matchups import _replay_labels
 from hal.eval.conditioned_matchups import compare_simulators
 from hal.eval.conditioned_matchups import evaluate
 from hal.eval.conditioned_matchups import native_observation_rows
 from hal.eval.conditioned_matchups import pilot_protocol
 from hal.eval.conditioned_matchups import score_match
 from hal.eval.conditioned_matchups import summarize_matches
+from hal.eval.self_play_checkpoint import EvaluationCheckpoint
 from hal.eval.self_play_checkpoint import load_evaluation_checkpoint
 from hal.eval.self_play_checkpoint import save_evaluation_checkpoint
+from hal.eval.self_play_policy import PercentileProcess
+from hal.eval.self_play_policy import PercentileWalk
 from hal.eval.self_play_policy import PlayerCondition
 from hal.eval.self_play_policy import SelfPlayPlayer
 from hal.eval.self_play_policy import SelfPlayPolicy
@@ -227,6 +232,75 @@ def test_batched_stream_validation_and_missing_stream_return() -> None:
     batched.plan_rows({slot: [row(2)], Slot(1, 1): [row(0, reset=True)]})
     with pytest.raises(ValueError, match="consecutive"):
         batched.plan_rows({slot: [row(4)]})
+
+
+def test_percentile_walk_keeps_its_beta_marginal_and_decorrelates_over_its_time_constant() -> None:
+    process = PercentileProcess(4.0, 3.0, 300.0)
+    walk = PercentileWalk(process, 17, 0)
+    path = np.array([walk.step() for _ in range(400_000)])
+    again = PercentileWalk(process, 17, 0)
+    assert [again.step() for _ in range(5)] == path[:5].tolist()
+    assert path.min() >= 0.1 and path.max() <= 0.999
+    expected = betaincinv(4.0, 3.0, np.linspace(0.1, 0.9, 9)).clip(0.1, 0.999)
+    np.testing.assert_allclose(np.quantile(path, np.linspace(0.1, 0.9, 9)), expected, atol=0.02)
+    # Frame-to-frame steps stay small while lags of several time constants decorrelate.
+    assert np.abs(np.diff(path)).max() < 0.1
+    lagged = np.corrcoef(path[:-1500], path[1500:])[0, 1]
+    assert abs(lagged) < 0.05 < np.corrcoef(path[:-30], path[30:])[0, 1]
+
+
+def test_ranged_percentile_walk_rescales_its_beta_draw_onto_the_range() -> None:
+    full = PercentileWalk(PercentileProcess(1.21, 1.05, 13.5), 17, 0)
+    ranged = PercentileWalk(PercentileProcess(1.21, 1.05, 13.5, 0.6, 0.999), 17, 0)
+    drawn = np.array([full.step() for _ in range(50_000)])
+    path = np.array([ranged.step() for _ in range(50_000)])
+    assert path.min() >= 0.6 and path.max() <= 0.999
+    # Both walks share a latent path; away from the full walk's clip they differ by the affine map.
+    inside = (drawn > 0.1) & (drawn < 0.999)
+    np.testing.assert_allclose(path[inside], 0.6 + 0.399 * drawn[inside])
+    with pytest.raises(ValueError, match="range"):
+        PercentileProcess(1.0, 1.0, 10.0, 0.9, 0.5)
+
+
+def test_batched_streams_follow_their_percentile_walks_and_redraw_on_reset() -> None:
+    model = small_model()
+    process = PercentileProcess(4.0, 3.0, 50.0)
+    moving = EvaluationStream(Slot(0, 1), PlayerCondition(percentile_process=process), 17, 0)
+    fixed = EvaluationStream(Slot(0, 2), PlayerCondition(percentile=0.6), 17, 1)
+    batched = BatchedSelfPlayModel(model, stats(), (moving, fixed), compiled=False)
+    walk = PercentileWalk(process, 17, 0)
+    for at in range(40):
+        reset = at in (0, 25)
+        if reset:
+            walk.reset()
+        expected = walk.step()
+        records = np.zeros((2, 1, 4 * len(OBSERVATION_FIELDS)), dtype=np.uint8)
+        actions = np.zeros((2, 1, 2, ACTION_DIM), dtype=np.float32)
+        batched.step(records, actions, [at, at], [reset, reset])
+        assert batched.percentiles.tolist() == pytest.approx([expected, 0.6])
+    serial = SelfPlayPlayer(model, stats(), moving.condition, port=1, seed=17, logical_player=0)
+    walk = PercentileWalk(process, 17, 0)
+    for at in range(40):
+        reset = at in (0, 25)
+        if reset:
+            walk.reset()
+        serial.step(row(at, reset=reset))
+        assert serial.percentile == walk.step()
+
+
+def test_reference_mirror_replays_name_both_players_as_the_reference() -> None:
+    model = small_model()
+
+    def checkpoint(digest: str, reference: str) -> EvaluationCheckpoint:
+        return EvaluationCheckpoint(model, stats(), digest, digest, {"reference_sha256": reference})
+
+    reference = checkpoint("a" * 64, "a" * 64)
+    actor = checkpoint("b" * 64, "a" * 64)
+    conditions = (PlayerCondition(), PlayerCondition())
+    mirror = _replay_labels((reference, reference), conditions, 2)
+    assert mirror[1].startswith("REF-aaaaaaaa") and mirror[2].startswith("REF-aaaaaaaa")
+    match = _replay_labels((actor, reference), conditions, 2)
+    assert match[2].startswith("RL-bbbbbbbb") and match[1].startswith("REF-aaaaaaaa")
 
 
 def test_batched_policy_keeps_distinct_model_weights_and_cadences() -> None:
@@ -603,7 +677,7 @@ def test_stockout_and_timeout_have_distinct_outcomes() -> None:
         wall_seconds=1,
     )
     assert timeout.won is None and timeout.events["timeout"] == 1
-    with pytest.raises(ValueError, match="exactly one surviving"):
+    with pytest.raises(ValueError, match="eliminate at least one player"):
         score_match(
             replace(trajectory, post={1: post[1], 2: post[1]}),
             simulator="msl",
@@ -614,6 +688,17 @@ def test_stockout_and_timeout_have_distinct_outcomes() -> None:
             stop_reason="terminal",
             wall_seconds=1,
         )
+    double_ko = score_match(
+        replace(trajectory, post={1: post[2], 2: post[2]}),
+        simulator="msl",
+        pair="a",
+        seed=17,
+        start=start,
+        focal_port=1,
+        stop_reason="terminal",
+        wall_seconds=1,
+    )
+    assert double_ko.won is None and double_ko.net_stocks == 0
 
 
 def test_feature_statistics_are_part_of_policy_identity(tmp_path: Path) -> None:
@@ -772,7 +857,7 @@ def test_bc_loader_rejects_representation_changes_before_loading_weights(
         load_evaluation_checkpoint(path, device=torch.device("cpu"))
 
 
-def test_actors_with_the_earlier_residual_critic_still_load_for_evaluation(tmp_path: Path) -> None:
+def test_evaluation_rejects_mismatched_or_missing_critic_weights(tmp_path: Path) -> None:
     model = small_model()
     provenance: dict[str, object] = {
         "reference_sha256": "a" * 64,
@@ -780,19 +865,14 @@ def test_actors_with_the_earlier_residual_critic_still_load_for_evaluation(tmp_p
         "update": 1,
         "data_manifests": {"ranked": "c" * 64},
     }
-    current, earlier = tmp_path / "current.pt", tmp_path / "earlier.pt"
+    current, corrupt = tmp_path / "current.pt", tmp_path / "corrupt.pt"
     save_evaluation_checkpoint(current, model, stats(), provenance=provenance)
     raw = torch.load(current, weights_only=False)
-    # Actors from training format v10 and earlier carry a scalar residual critic instead.
     raw["model"] = {name: value for name, value in raw["model"].items() if not name.startswith("critic.")}
     raw["model"]["critic_residual.residual.down.weight"] = torch.zeros(1, 16)
-    torch.save(raw, earlier)
-    expected = load_evaluation_checkpoint(current, device=torch.device("cpu"))
-    loaded = load_evaluation_checkpoint(earlier, device=torch.device("cpu"))
-    assert loaded.policy_sha256 == expected.policy_sha256
-    for name, value in expected.model.state_dict().items():
-        if not name.startswith("critic."):
-            torch.testing.assert_close(loaded.model.state_dict()[name], value, rtol=0, atol=0)
+    torch.save(raw, corrupt)
+    with pytest.raises(ValueError, match="tensor shape, dtype or identity changed"):
+        load_evaluation_checkpoint(corrupt, device=torch.device("cpu"))
 
 
 def test_dolphin_menu_transition_frames_do_not_enter_events() -> None:

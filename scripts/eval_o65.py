@@ -15,6 +15,7 @@ import tyro
 from hal.eval.conditioned_matchups import evaluate
 from hal.eval.conditioned_matchups import pilot_protocol
 from hal.eval.conditioned_matchups import read_protocol
+from hal.eval.self_play_policy import PercentileProcess
 from hal.eval.self_play_policy import PlayerCondition
 from hal.models.self_play import DecoderPrecision
 
@@ -38,6 +39,14 @@ class Args:
     opponent_replan: int = 4
     player_id: int = 0
     opponent_player_id: int = 0
+    percentile: float = 0.95
+    opponent_percentile: float = 0.95
+    # Beta alpha, Beta beta and time constant in frames; u then drifts during play.
+    percentile_process: tuple[float, float, float] | None = None
+    opponent_percentile_process: tuple[float, float, float] | None = None
+    # The walk's Beta draw is rescaled onto this range of u.
+    percentile_range: tuple[float, float] = (0.0, 1.0)
+    opponent_percentile_range: tuple[float, float] = (0.0, 1.0)
     history_mode: Literal["block", "sliding"] = "block"
     compare_events: bool = False
     max_frames: int = 28924
@@ -49,16 +58,37 @@ class Args:
 
 def main(args: Args) -> None:
     torch.set_num_threads(2)
+    process = (
+        None
+        if args.percentile_process is None
+        else PercentileProcess(*args.percentile_process, *args.percentile_range)
+    )
+    opponent_process = (
+        None
+        if args.opponent_percentile_process is None
+        else PercentileProcess(*args.opponent_percentile_process, *args.opponent_percentile_range)
+    )
     grid = None
     if args.lambda_grid or args.cadence_grid:
         pairs = []
-        for cadence in args.cadence_grid or (f"{args.delay}/{args.replan}",):
-            delay, replan = (int(value) for value in cadence.split("/"))
+        cadences = (
+            tuple((int(d), int(r), int(d), int(r)) for d, r in (cadence.split("/") for cadence in args.cadence_grid))
+            if args.cadence_grid
+            else ((args.delay, args.replan, args.opponent_delay, args.opponent_replan),)
+        )
+        for delay, replan, opponent_delay, opponent_replan in cadences:
             for value in args.lambda_grid or (args.lambda_value,):
                 pairs.append(
                     (
-                        PlayerCondition(value, delay, replan, args.player_id),
-                        PlayerCondition(args.opponent_lambda, delay, replan, args.opponent_player_id),
+                        PlayerCondition(value, delay, replan, args.player_id, args.percentile, process),
+                        PlayerCondition(
+                            args.opponent_lambda,
+                            opponent_delay,
+                            opponent_replan,
+                            args.opponent_player_id,
+                            args.opponent_percentile,
+                            opponent_process,
+                        ),
                     )
                 )
         grid = tuple(pairs)
@@ -69,8 +99,15 @@ def main(args: Args) -> None:
         protocol=pilot_protocol(max_frames=args.max_frames) if args.protocol is None else read_protocol(args.protocol),
         split=args.split,
         conditions=(
-            PlayerCondition(args.lambda_value, args.delay, args.replan, args.player_id),
-            PlayerCondition(args.opponent_lambda, args.opponent_delay, args.opponent_replan, args.opponent_player_id),
+            PlayerCondition(args.lambda_value, args.delay, args.replan, args.player_id, args.percentile, process),
+            PlayerCondition(
+                args.opponent_lambda,
+                args.opponent_delay,
+                args.opponent_replan,
+                args.opponent_player_id,
+                args.opponent_percentile,
+                opponent_process,
+            ),
         ),
         simulators=args.simulators,
         data_dir=args.data_dir,

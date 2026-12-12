@@ -10,6 +10,8 @@ from typing import Literal
 
 import numpy as np
 import torch
+from scipy.special import betaincinv
+from scipy.special import ndtr
 from torch import Tensor
 
 from hal.data.feature_stats import FeatureStats
@@ -27,11 +29,56 @@ from hal.wire import ACTION_DIM
 
 
 @dataclass(frozen=True, slots=True)
+class PercentileProcess:
+    """Drift the return percentile with a Beta(alpha, beta) marginal.
+
+    A Gaussian AR(1) latent decorrelates over time_constant frames, and the Beta
+    quantile of its normal CDF, rescaled from [0, 1] onto [low, high], gives u.
+    Each game starts from the stationary law.
+    """
+
+    alpha: float
+    beta: float
+    time_constant: float
+    low: float = 0.0
+    high: float = 1.0
+
+    def __post_init__(self) -> None:
+        if not all(math.isfinite(x) and x > 0 for x in (self.alpha, self.beta, self.time_constant)):
+            raise ValueError("percentile process parameters must be finite and positive")
+        if not 0 <= self.low < self.high <= 1:
+            raise ValueError("percentile process range must satisfy 0 <= low < high <= 1")
+
+
+class PercentileWalk:
+    def __init__(self, process: PercentileProcess, seed: int, logical_player: int) -> None:
+        key = f"o65-evaluation-percentile-v1/{seed}/{logical_player}".encode()
+        self.rng = np.random.Generator(np.random.Philox(int.from_bytes(hashlib.sha256(key).digest()[:16], "little")))
+        self.process = process
+        self.decay = math.exp(-1 / process.time_constant)
+        self.latent = float(self.rng.standard_normal())
+
+    def reset(self) -> None:
+        self.latent = float(self.rng.standard_normal())
+
+    def step(self) -> float:
+        self.latent = self.decay * self.latent + math.sqrt(1 - self.decay**2) * float(self.rng.standard_normal())
+        process = self.process
+        u = process.low + (process.high - process.low) * float(
+            betaincinv(process.alpha, process.beta, ndtr(self.latent))
+        )
+        return min(max(u, 0.1), 0.999)
+
+
+@dataclass(frozen=True, slots=True)
 class PlayerCondition:
     lambda_value: float = 1.0
     delay: int = 8
     replan: int = 4
     player_id: int = 0
+    percentile: float = 0.95
+    # When set, u follows this process during play and percentile is unused.
+    percentile_process: PercentileProcess | None = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.lambda_value) or self.lambda_value <= 0:
@@ -40,6 +87,8 @@ class PlayerCondition:
             raise ValueError("delay must be nonnegative and replan must be 2 or 4")
         if type(self.player_id) is not int or self.player_id < 0:
             raise ValueError("player identity must be a nonnegative integer")
+        if not 0.1 <= self.percentile <= 0.999:
+            raise ValueError("return percentile must be in [0.1, 0.999]")
 
 
 def evaluation_uniforms(seed: int, logical_player: int, frame: int, count: int) -> np.ndarray:
@@ -84,9 +133,13 @@ class SelfPlayPlayer:
             torch.tensor([condition.delay], device=self.device),
             torch.tensor([condition.replan], device=self.device),
         )
-        self.cache = DualBlockRestartCache(model, 1, self.device, dtype=next(model.parameters()).dtype)
+        cache_dtype = torch.bfloat16 if self.device.type == "cuda" else next(model.parameters()).dtype
+        history_dtype = (
+            torch.bfloat16 if self.device.type == "cuda" and model.decoder_precision == "bf16" else torch.float32
+        )
+        self.cache = DualBlockRestartCache(model, 1, self.device, dtype=cache_dtype, history_dtype=history_dtype)
         self.history_mode = history_mode
-        self.tokens: deque[Tensor] = deque(maxlen=256)
+        self.tokens: deque[Tensor] = deque(maxlen=model.cfg.L_ctx)
         self.queue: deque[Tensor] = deque()
         self.frame = 0
         self.last_frame: int | None = None
@@ -95,6 +148,9 @@ class SelfPlayPlayer:
         self.neutral = model.codec.quantize(torch.zeros(1, ACTION_DIM, device=self.device))[0]
         self.last_sampled: Tensor | None = None
         self.last_log_probs: Tensor | None = None
+        process = condition.percentile_process
+        self.walk = None if process is None else PercentileWalk(process, seed, logical_player)
+        self.percentile = condition.percentile
 
     def reset(self) -> None:
         self.cache.reset()
@@ -110,8 +166,12 @@ class SelfPlayPlayer:
         reset = row.reset or self.last_frame is None
         if reset:
             self.reset()
+            if self.walk is not None:
+                self.walk.reset()
         elif row.frame_id != self.last_frame + 1:
             raise ValueError("O65 observations must be consecutive; mark episode resets explicitly")
+        if self.walk is not None:
+            self.percentile = self.walk.step()
         self.last_frame = row.frame_id
         values = project_observation_columns(row.flat, OBSERVATION_FIELDS)
         columns = {
@@ -134,16 +194,19 @@ class SelfPlayPlayer:
             torch.tensor([[reset]], device=self.device),
             torch.tensor([self.condition.player_id], device=self.device),
         )
-        token = self.model.context_tokens(context.features)
-        if self.history_mode == "block":
-            hidden = self.cache.append(token)
-            memory = self.cache.memory()
-        else:
-            self.tokens.append(token)
-            hidden = self.model.trunk.forward_dense(
-                torch.cat(tuple(self.tokens), dim=1), context.ctx_pad, force_dense=True
-            )
-            memory = None
+        with torch.autocast(
+            self.device.type, dtype=torch.bfloat16, enabled=self.device.type == "cuda", cache_enabled=False
+        ):
+            token = self.model.context_tokens(context.features)
+            if self.history_mode == "block":
+                hidden = self.cache.append(token)
+                memory = self.cache.memory()
+            else:
+                self.tokens.append(token)
+                hidden = self.model.trunk.forward_dense(
+                    torch.cat(tuple(self.tokens), dim=1), context.ctx_pad, force_dense=True
+                )
+                memory = None
         if self.frame % self.condition.replan == 0:
             if len(self.queue) != self.condition.delay:
                 raise RuntimeError("O65 queue length disagrees with D at a decision")
@@ -163,6 +226,7 @@ class SelfPlayPlayer:
                 uniforms,
                 sampled_offsets=self.condition.replan,
                 history=memory,
+                percentile=torch.tensor([self.percentile], device=self.device),
             )
             self.last_sampled = output.actions[0].clone()
             self.last_log_probs = output.log_probs[0].clone()
@@ -183,7 +247,8 @@ class SelfPlayPolicy:
     @property
     def runtime_spec(self) -> PolicyRuntimeSpec:
         # Synchronous stepping makes the D-frame queue the complete delay.
-        return PolicyRuntimeSpec(256, 1, 1, 0, ACTION_DIM, observed_actions=True)
+        context = next(iter(self.players.values())).model.cfg.L_ctx
+        return PolicyRuntimeSpec(context, 1, 1, 0, ACTION_DIM, observed_actions=True)
 
     def plan_rows(self, rows: Mapping[Slot, Sequence[ObservationRow]]) -> Mapping[Slot, np.ndarray]:
         result = {}
