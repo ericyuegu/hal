@@ -392,6 +392,18 @@ def run_training(
         raise ValueError("updates must exceed the restored update cursor")
     output.mkdir(parents=True, exist_ok=True)
     trainer.memory.output = output
+    sampler = trainer.engine.sampler.config
+    prior = (
+        f"fixed u={sampler.fixed_percentile}"
+        if sampler.fixed_percentile is not None
+        else f"independent per-player clipped Beta({sampler.percentile_alpha:g},{sampler.percentile_beta:g}) u"
+    )
+    league = (
+        "fixed reference opponent"
+        if trainer.config.lane_layout == "reference_only"
+        else f"{trainer.config.league_selection} league rotation every {trainer.config.snapshot_interval} updates "
+        f"with opponent weight power {trainer.config.opponent_weight_power:g}"
+    )
     resolved: dict[str, object] = {
         "configuration_sha256": _configuration_digest(trainer),
         "environment": _environment(),
@@ -411,11 +423,7 @@ def run_training(
         "treatment": (
             "KL-regularized joint PPO with "
             f"{trainer.config.advantage_scale} advantage sigma; "
-            f"{trainer.config.lane_layout} lanes; {trainer.config.league_selection} league rotation every "
-            f"{trainer.config.snapshot_interval} updates with opponent weight power {trainer.config.opponent_weight_power:g}; "
-            "independent per-player clipped "
-            f"Beta({trainer.engine.sampler.config.percentile_alpha:g},"
-            f"{trainer.engine.sampler.config.percentile_beta:g}) u"
+            f"{trainer.config.lane_layout} lanes; {league}; {prior}"
         ),
         "control": "frozen pi_ref with matched sampling, starts, episode u, and schedules",
         "invariants": "BC checkpoint, representation, data, simulator, adapter, reward, evaluation seeds",
@@ -486,6 +494,10 @@ class NativeCli:
     decoder_precision: DecoderPrecision = "bf16"
     compile_cache: Path | None = None
     publication: self_play_publication.Args | None = None
+    fixed_percentile: float | None = None
+    fixed_lambda: float | None = None
+    fixed_delay: int | None = None
+    matchup: tuple[int, int] | None = None
     percentile_alpha: float = 15.0
     percentile_beta: float = 1.2
 
@@ -559,15 +571,36 @@ def train_native(config: NativeCli) -> None:
     checkpoint.model.requires_grad_(True)
     checkpoint.model.percentile_head.requires_grad_(False)
     checkpoint.model.value_head.requires_grad_(checkpoint.model.critic_kind == "residual_scalar")
-    schedule = development_config(checkpoint.model.head_offsets)
+    offsets = checkpoint.model.head_offsets
+    schedule = (
+        development_config(offsets)
+        if config.fixed_delay is None
+        else ScheduleConfig((DelayReplan(config.fixed_delay, 4),), offsets)
+    )
     policy = TransformerPolicy(checkpoint.model, schedule, checkpoint.statistics)
     sampling = read_native_sampler(
         config.sampler, percentile_alpha=config.percentile_alpha, percentile_beta=config.percentile_beta
     )
+    if config.fixed_percentile is not None:
+        sampling = dataclasses.replace(sampling, fixed_percentile=config.fixed_percentile)
+    if config.fixed_lambda is not None:
+        if not sampling.lambda_min <= config.fixed_lambda <= sampling.lambda_max:
+            raise ValueError("fixed lambda outside the model range")
+        sampling = dataclasses.replace(sampling, lambda_min=config.fixed_lambda, lambda_max=config.fixed_lambda)
+    if config.matchup is not None:
+        sampling = dataclasses.replace(
+            sampling, matchups=tuple(row for row in sampling.matchups if row.characters == config.matchup)
+        )
     for row in sampling.identities:
         if row.identity >= policy.model.cfg.player_vocab_size:
             raise ValueError("sampler identity is outside the checkpoint vocabulary")
-    manifests = checkpoint.provenance["data_manifests"]
+    manifests = cast(dict[str, str], checkpoint.provenance["data_manifests"])
+    if set(manifests) == {"training"}:
+        manifest = manifests["training"]
+    elif set(manifests) == {"ranked-anonymized-1-policy-world-v8"}:
+        manifest = manifests["ranked-anonymized-1-policy-world-v8"]
+    else:
+        raise ValueError("expected exactly one O65 training manifest")
     git_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if config.output.exists() and config.resume is None:
         raise FileExistsError(config.output)
@@ -590,7 +623,7 @@ def train_native(config: NativeCli) -> None:
         provenance = {
             "git_sha": git_sha,
             "checkpoint_sha256": checkpoint.checkpoint_sha256,
-            "data_manifest_sha256": str(cast(dict[str, object], manifests)["ranked-anonymized-1-policy-world-v8"]),
+            "data_manifest_sha256": manifest,
             "simulator_sha256": groups[0][0].shard.library_sha256,
             "adapter_sha256": native_bridge.library_sha256(),
         }

@@ -369,3 +369,49 @@ def test_pfsp_uniform_fraction_keeps_easy_entries_drawable() -> None:
 
     assert easy_draws(0.0) == 0
     assert easy_draws(1.0) > 2
+
+
+def test_reference_only_uses_both_ports_and_never_promotes_the_student() -> None:
+    policy = ToyPolicy()
+    config = exp.SamplerConfig(
+        (exp.IdentityCount(1, 1, 100),),
+        (exp.Matchup((1, 1), 1),),
+        (25,),
+        lambda_min=0.1,
+        lambda_max=0.1,
+        fixed_percentile=0.95,
+    )
+    sampling = exp.EpisodeSampler(config, exp.development_config(tuple(range(1, 13))), exp.CounterRng(65))
+    engine = exp.RolloutEngine(
+        ((FakeShard(tuple(range(16)), length=67, timeout=True),),),
+        policy,
+        sampling,
+        {0: policy.frozen_copy()},
+        lane_layout="reference_only",
+    )
+    run = exp.Trainer(
+        engine,
+        exp.TrainConfig(
+            actor_optimizer="adam",
+            critic_warmup_updates=1,
+            windows_per_step=32,
+            critic_epochs=1,
+            snapshot_interval=1,
+            warmup_steps=0,
+            league_selection="latest",
+            lane_layout="reference_only",
+            lambda_spread_multiplier=1e-6,
+        ),
+    )
+    engine.initialize()
+    run.run_update()
+    batch, _ = run.run_update()
+    assert run.actor_steps > 0
+    assert len(run.league) == 1
+    assert set(engine.lane_roles.values()) == {0}
+    assert set(batch.rollout.table.opponent_anchor[batch.rollout.ids].tolist()) == {0}
+    assert set(batch.rollout.table.integers[batch.rollout.ids, exp.SIDE].tolist()) == {0, 1}
+    assert all(p.percentile == 0.95 for m in engine.matches.values() for p in m.episode.players)
+    torch.testing.assert_close(
+        batch.decisions.kl_coefficient_J, torch.full_like(batch.decisions.kl_coefficient_J, 0.1)
+    )

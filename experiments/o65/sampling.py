@@ -60,7 +60,7 @@ class SamplerConfig:
     lambda_max: float = 100.0
     stocks: tuple[int, ...] = (1, 2, 3, 4)
     percents: tuple[float, ...] = (0.0,)
-    # High-u prior: low-percentile conditioning anchors pi_ref to weaker human play.
+    fixed_percentile: float | None = None
     percentile_alpha: float = 15.0
     percentile_beta: float = 1.2
 
@@ -97,6 +97,8 @@ class SamplerConfig:
             raise ValueError("stocks must be in [1, 4]")
         if not self.percents or any(not math.isfinite(x) or x < 0 for x in self.percents):
             raise ValueError("starting percents must be finite and nonnegative")
+        if self.fixed_percentile is not None and not 0.1 <= self.fixed_percentile <= 0.999:
+            raise ValueError("fixed percentile must lie in [0.1, 0.999]")
         if any(not math.isfinite(x) or x <= 0 for x in (self.percentile_alpha, self.percentile_beta)):
             raise ValueError("percentile Beta parameters must be finite and positive")
         for matchup in self.matchups:
@@ -186,13 +188,17 @@ class EpisodeSampler:
                 rng.choice([1.0] * len(self.schedule.configurations), "timing", stream, episode, 0)
             ]
             percent = cfg.percents[rng.choice([1.0] * len(cfg.percents), "percent", stream, episode, 0)]
-            percentile = float(
-                np.clip(
-                    betaincinv(
-                        cfg.percentile_alpha, cfg.percentile_beta, rng.uniform("percentile", stream, episode, 0)
-                    ),
-                    0.1,
-                    0.999,
+            percentile = (
+                cfg.fixed_percentile
+                if cfg.fixed_percentile is not None
+                else float(
+                    np.clip(
+                        betaincinv(
+                            cfg.percentile_alpha, cfg.percentile_beta, rng.uniform("percentile", stream, episode, 0)
+                        ),
+                        0.1,
+                        0.999,
+                    )
                 )
             )
             players.append(
