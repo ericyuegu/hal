@@ -78,13 +78,13 @@ def test_regularized_chain_gradient_matches_enumerated_return(estimator: str, de
     for first, second in itertools.product(range(2), repeat=2):
         logs = torch.cat((log_p[0, first].reshape(1), log_p[1 + first, second].reshape(1), theta.new_zeros(14)))
         reference_logs = torch.stack((log_q[0, first], log_q[1 + first, second]))
-        distributions, references = [], []
+        log_distributions, reference_logs_list = [], []
         for group in range(4):
-            active_p = log_p[0 if group == 0 else 1 + first].exp() if group < 2 else theta.new_tensor([1, 0])
-            active_q = log_q[0 if group == 0 else 1 + first].exp() if group < 2 else theta.new_tensor([1, 0])
-            padding = theta.new_tensor([[1, 0]]).expand(3, -1)
-            distributions.append(torch.cat((active_p[None], padding)).reshape(1, 1, 4, 2))
-            references.append(torch.cat((active_q[None], padding)).reshape(1, 1, 4, 2))
+            active_log_p = log_p[0 if group == 0 else 1 + first] if group < 2 else theta.new_tensor([0.0, -torch.inf])
+            active_log_q = log_q[0 if group == 0 else 1 + first] if group < 2 else theta.new_tensor([0.0, -torch.inf])
+            padding = theta.new_tensor([[0.0, -torch.inf]]).expand(3, -1)
+            log_distributions.append(torch.cat((active_log_p[None], padding)).reshape(1, 1, 4, 2))
+            reference_logs_list.append(torch.cat((active_log_q[None], padding)).reshape(1, 1, 4, 2))
         probability = logs[:2].sum().exp()
         reward = float(2 * first - second + 3 * first * second)
         sampled_kl = logs[:2].sum() - reference_logs.sum()
@@ -93,18 +93,19 @@ def test_regularized_chain_gradient_matches_enumerated_return(estimator: str, de
         )
         objective = objective + probability * (reward - coefficient * sampled_kl)
         advantage = (reward - coefficient * (path_kl if estimator == "exact" else sampled_kl)).detach()
-        output = ReplayOutput(logs.reshape(1, 1, 16), tuple(distributions), mask, features)
+        output = ReplayOutput(logs.reshape(1, 1, 16), tuple(log_distributions), mask, features)
         targets = ActorTargets(
             output.log_probs_WKF.detach(),
             advantage.reshape(1, 1),
             mask.any(-1),
             theta.new_full((1, 1), coefficient if estimator == "exact" else 0),
-            tuple(references),
+            (),
             theta.new_tensor(0.4),
             theta.new_tensor(sigma),
             theta.new_tensor(1),
             theta.new_zeros(1, 1),
             theta.new_tensor(0),
+            reference_log_distributions=tuple(reference_logs_list),
         )
         loss = actor_loss(output, no_value(output), targets)
         estimate = estimate + probability.detach() * loss.loss
@@ -153,18 +154,19 @@ def test_actor_joint_ratio_masks_and_stop_gradients() -> None:
 def test_actor_ignores_nan_padding_and_matches_enumerated_objective() -> None:
     # A single factor makes the expected PPO+KL gradient explicit.
     logits = torch.tensor([0.2, -0.4, 0.1], requires_grad=True)
-    p = logits.softmax(-1)
+    log_p = logits.log_softmax(-1)
+    p = log_p.exp()
     q = torch.tensor([0.2, 0.3, 0.5], requires_grad=True)
     mask = torch.zeros(1, 2, 16, dtype=torch.bool)
     mask[0, 0, :4] = True
     policy = model()
     hidden, observed, slots = inputs(policy)
     features = replay_windows(policy, hidden, observed, slots, grad=False).features
-    probabilities = p.expand(1, 2, 4, 3)
-    logs = p[0].log().expand(1, 2, 16)
-    output = ReplayOutput(logs, (probabilities,) * 4, mask, features)
+    log_probabilities = log_p.expand(1, 2, 4, 3)
+    logs = log_p[0].expand(1, 2, 16)
+    output = ReplayOutput(logs, (log_probabilities,) * 4, mask, features)
     selected = torch.tensor([[True, False]])
-    ref = q.expand_as(probabilities).clone()
+    ref = q.expand_as(log_probabilities).clone()
     ref[:, 1] = torch.nan
     old = torch.full((1, 2, 16), torch.nan)
     old[:, 0] = float(p[0].detach().log())

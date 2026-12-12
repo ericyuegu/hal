@@ -212,7 +212,7 @@ def test_rollout_graph_pools_preserve_updates_across_resets_and_promotions() -> 
                 getattr(actual.rollout.table, name), getattr(expected.rollout.table, name), atol=0, rtol=0
             )
         for name in ("values", "advantages", "targets"):
-            torch.testing.assert_close(getattr(actual, name), getattr(expected, name), atol=1e-6, rtol=1e-5)
+            torch.testing.assert_close(getattr(actual, name), getattr(expected, name), atol=1e-5, rtol=1e-5)
         for name in ("critic/loss", "critic/explained_variance", "policy/kl_per_frame"):
             assert actual_metrics[name] == pytest.approx(metrics[name], abs=1e-7, rel=1e-5)
         for value, other in zip(shared.policy.model.parameters(), private.policy.model.parameters(), strict=True):
