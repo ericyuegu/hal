@@ -62,6 +62,7 @@ class SamplerConfig:
     percents: tuple[float, ...] = (0.0,)
     # High-u prior: low-percentile conditioning anchors pi_ref to weaker human play.
     fixed_percentile: float | None = None
+    fixed_opponent: bool = False
     percentile_alpha: float = 15.0
     percentile_beta: float = 1.2
 
@@ -202,6 +203,8 @@ class EpisodeSampler:
                     )
                 )
             )
+            if cfg.fixed_opponent and side == anchor_side:
+                identity, log_lambda, percentile = 0, math.log(0.1), 0.95
             players.append(
                 PlayerEpisode(
                     identity,

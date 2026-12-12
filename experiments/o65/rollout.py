@@ -395,6 +395,12 @@ def opponent_slots(lanes: int) -> tuple[int | None, ...]:
     return tuple(roles)
 
 
+def half_fixed_slots(lanes: int) -> tuple[int | None, ...]:
+    if lanes < 2 or lanes % 2:
+        raise ValueError("expected even shard size")
+    return (None, 0) * (lanes // 2)
+
+
 def reference_slots(lanes: int) -> tuple[int, ...]:
     return (0,) * lanes
 
@@ -439,7 +445,7 @@ class RolloutEngine:
         sampler: EpisodeSampler,
         anchors: dict[int, LoopPolicy],
         *,
-        lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only"] = "anchor_heavy",
+        lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only", "half_fixed"] = "anchor_heavy",
     ) -> None:
         if not groups or any(not group or any(not shard.match_ids for shard in group) for group in groups):
             raise ValueError("rollout groups and shards must be nonempty")
@@ -478,13 +484,14 @@ class RolloutEngine:
             ActionRing(len(matches), capacity, policy.device, neutral_controller=neutral_wire)
             for matches in self.group_matches
         )
-        if lane_layout not in ("anchor_heavy", "self_play_heavy", "reference_only"):
+        if lane_layout not in ("anchor_heavy", "self_play_heavy", "reference_only", "half_fixed"):
             raise ValueError("unsupported lane layout")
         self.lane_layout = lane_layout
         layout = {
             "anchor_heavy": opponent_slots,
             "self_play_heavy": self_play_heavy_opponent_slots,
             "reference_only": reference_slots,
+            "half_fixed": half_fixed_slots,
         }[lane_layout]
         self.lane_roles = {
             match: role

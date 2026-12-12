@@ -43,6 +43,10 @@ ArmName = Literal[
     "long8-pfsp",
     "bc10",
     "bc01",
+    "bc10-mirror",
+    "bc01-mirror",
+    "bc10-fox",
+    "bc01-fox",
 ]
 PLAIN_CHECKPOINT = Path("/o65-results/dec12-inputs/o62-start.pt")
 PLAIN_SHA256 = "bb448d6762351717d86f14a514307c375c2642169ef9117a52589c08772682a5"
@@ -55,7 +59,7 @@ DENSE_SHA256 = "29b9d5311e0430213ea2ec0b933299c2ea4eb15327bea4a5570b485c7bb35606
 @dataclasses.dataclass(frozen=True, slots=True)
 class Arm:
     name: ArmName
-    lane_layout: Literal["self_play_heavy", "anchor_heavy", "reference_only"] = "self_play_heavy"
+    lane_layout: Literal["self_play_heavy", "anchor_heavy", "reference_only", "half_fixed"] = "self_play_heavy"
     league_selection: Literal["latest", "pfsp", "exploiters"] = "latest"
     snapshot_interval: int = 256
     opponent_weight_power: float = 0
@@ -72,6 +76,7 @@ class Arm:
     percentile_beta: float = 1.3
     seed: int = 65
     plain_lambda: float = 10.0
+    opponent: Literal["plain", "fox1"] | None = None
 
 
 OLD = Arm("old")
@@ -104,6 +109,20 @@ ARMS = (
 
 
 FOX_ARMS = (
+    Arm("bc10-mirror", fox_delay=8, source="plain", seed=165, lane_layout="half_fixed", opponent="plain"),
+    Arm(
+        "bc01-mirror",
+        fox_delay=8,
+        source="plain",
+        seed=165,
+        lane_layout="half_fixed",
+        opponent="plain",
+        plain_lambda=0.1,
+    ),
+    Arm("bc10-fox", fox_delay=8, source="plain", seed=165, lane_layout="half_fixed", opponent="fox1"),
+    Arm(
+        "bc01-fox", fox_delay=8, source="plain", seed=165, lane_layout="half_fixed", opponent="fox1", plain_lambda=0.1
+    ),
     Arm("bc10", fox_delay=8, source="plain", seed=165, updates=1280),
     Arm("bc01", fox_delay=8, source="plain", seed=165, updates=1280, plain_lambda=0.1),
     Arm("fox1-fixed", fox_delay=8, source="fox1", lane_layout="reference_only"),
@@ -259,6 +278,9 @@ def training_command(
                 "0" if treatment.lane_layout == "reference_only" else "4",
             )
         )
+    if treatment and treatment.opponent:
+        path, digest = EXTRA_INPUTS[treatment.opponent]
+        command.extend(("--opponent-path", str(path), "--training.opponent-sha256", digest))
     if delay is not None:
         command.extend(("--fixed-delay", str(delay), "--matchup", "1", "1", "--training.actor-lr", "3e-5"))
     if source == "fox1":

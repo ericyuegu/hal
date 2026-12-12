@@ -87,10 +87,11 @@ from hal.wire import ACTION_DIM
 @dataclasses.dataclass(frozen=True, slots=True)
 class TrainConfig:
     seed: int = 65
+    opponent_sha256: str | None = None
     # A 30-second half-life covers about one stock exchange.
     gamma: float = 2 ** (-1 / 1800)
     damage_reward: float = 0.0
-    lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only"] = "anchor_heavy"
+    lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only", "half_fixed"] = "anchor_heavy"
     league_selection: Literal["pfsp", "latest", "exploiters"] = "pfsp"
     exploiter_stagger: int = 64
     exploiter_retire_share: float = 0.7
@@ -141,11 +142,13 @@ class TrainConfig:
 
     def __post_init__(self) -> None:
         _check_discount("gamma", self.gamma)
-        if self.lane_layout not in ("anchor_heavy", "self_play_heavy", "reference_only"):
+        if self.lane_layout not in ("anchor_heavy", "self_play_heavy", "reference_only", "half_fixed"):
             raise ValueError("unsupported lane layout")
         if self.league_selection not in ("pfsp", "latest", "exploiters"):
             raise ValueError("unsupported league selection")
-        if self.lane_layout == "reference_only" and self.league_selection != "latest":
+        if (self.opponent_sha256 is not None) != (self.lane_layout == "half_fixed"):
+            raise ValueError("half_fixed requires a pinned opponent")
+        if self.lane_layout in ("reference_only", "half_fixed") and self.league_selection != "latest":
             raise ValueError("reference-only play has no opponent selection")
         if self.league_selection == "exploiters" and self.lane_layout != "anchor_heavy":
             raise ValueError("exploiters require anchor_heavy lanes")
@@ -623,7 +626,7 @@ def _factor_entropy(log_distribution: Tensor) -> Tensor:
 
 
 class Trainer:
-    def __init__(self, engine: RolloutEngine, config: TrainConfig) -> None:
+    def __init__(self, engine: RolloutEngine, config: TrainConfig, *, opponent: LoopPolicy | None = None) -> None:
         if torch.are_deterministic_algorithms_enabled() != config.deterministic:
             raise ValueError("trainer determinism differs from the configured execution mode")
         if engine.lane_layout != config.lane_layout:
@@ -634,6 +637,13 @@ class Trainer:
         self.engine = engine
         self.policy = engine.policy
         self.reference = engine.anchors[0]
+        self.opponent = opponent
+        if (config.lane_layout == "half_fixed") != (opponent is not None):
+            raise ValueError("half_fixed requires a frozen opponent")
+        if opponent is not None:
+            if any(p.requires_grad for p in opponent.model.parameters()) or not engine.sampler.config.fixed_opponent:
+                raise ValueError("expected frozen opponent with fixed conditioning")
+            engine.anchors[0] = opponent
         self.config = config
         actor_ids = {id(p) for p in self.policy.actor_parameters()}
         critic_ids = {id(p) for p in self.policy.critic_parameters()}
@@ -976,6 +986,8 @@ class Trainer:
         if not isinstance(self.policy, TransformerPolicy) or self.policy.device.type != "cuda":
             return
         policies = (self.policy, *self.engine.anchors.values())
+        if self.opponent is not None:
+            policies += (self.reference,)
         if any(not isinstance(policy, TransformerPolicy) or policy.startup_finished for policy in policies):
             raise ValueError("startup capture requires unsealed transformer policies")
         started = time.perf_counter()
@@ -1917,7 +1929,7 @@ class Trainer:
         # Rotate only after completed PPO updates, never on the final critic-warmup update.
         ppo_updates = self.update - self.config.critic_warmup_updates
         if (
-            self.config.lane_layout != "reference_only"
+            self.config.lane_layout not in ("reference_only", "half_fixed")
             and not was_warming
             and ppo_updates > 0
             and ppo_updates % self.config.snapshot_interval == 0

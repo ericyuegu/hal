@@ -425,11 +425,13 @@ def run_training(
         "treatment": (
             "KL-regularized joint PPO with "
             f"{trainer.config.advantage_scale} advantage sigma; "
-            f"{trainer.config.lane_layout} lanes; {trainer.config.league_selection} league rotation every "
+            f"{trainer.config.lane_layout} lanes; rotation disabled on fixed layouts, otherwise {trainer.config.league_selection} every "
             f"{trainer.config.snapshot_interval} updates with opponent weight power {trainer.config.opponent_weight_power:g}; "
             f"{prior}"
         ),
-        "control": "frozen pi_ref with matched sampling, starts, episode u, and schedules",
+        "control": "Half self-play, half pinned opponent at D8 R4 u=.95 lambda=.1 identity 0. Frozen starting actor for KL."
+        if trainer.opponent is not None
+        else "frozen pi_ref with matched sampling, starts, episode u, and schedules",
         "invariants": "BC checkpoint, representation, data, simulator, adapter, reward, evaluation seeds",
         "run": run_configuration,
         "trace_matches": trace_matches,
@@ -501,6 +503,7 @@ class NativeCli:
     fixed_percentile: float | None = None
     fixed_lambda: float | None = None
     fixed_delay: int | None = None
+    opponent_path: Path | None = None
     matchup: tuple[int, int] | None = None
     percentile_alpha: float = 15.0
     percentile_beta: float = 1.2
@@ -585,6 +588,8 @@ def train_native(config: NativeCli) -> None:
     sampling = read_native_sampler(
         config.sampler, percentile_alpha=config.percentile_alpha, percentile_beta=config.percentile_beta
     )
+    if config.opponent_path is not None:
+        sampling = dataclasses.replace(sampling, fixed_opponent=True)
     if config.fixed_percentile is not None:
         sampling = dataclasses.replace(sampling, fixed_percentile=config.fixed_percentile)
     if config.fixed_lambda is not None:
@@ -638,7 +643,26 @@ def train_native(config: NativeCli) -> None:
             {0: policy.frozen_copy()},
             lane_layout=config.training.lane_layout,
         )
-        trainer = Trainer(engine, config.training)
+        opponent = None
+        if config.opponent_path is not None:
+            if (
+                config.fixed_delay != 8
+                or config.matchup != (1, 1)
+                or sha256(config.opponent_path) != config.training.opponent_sha256
+            ):
+                raise ValueError("expected pinned D8 Fox opponent")
+            other = load_evaluation_checkpoint(
+                config.opponent_path, device=torch.device(config.device), decoder_precision=config.decoder_precision
+            )
+            if (
+                other.statistics != checkpoint.statistics
+                or other.model.cfg.player_vocab_sha256 != policy.model.cfg.player_vocab_sha256
+                or other.model.cfg.main_stick_layout != policy.model.cfg.main_stick_layout
+            ):
+                raise ValueError("incompatible opponent")
+            other_schedule = ScheduleConfig(schedule.configurations, other.model.head_offsets)
+            opponent = TransformerPolicy(other.model.requires_grad_(False), other_schedule, other.statistics)
+        trainer = Trainer(engine, config.training, opponent=opponent)
         head_start = None
         trainer.compilation_counter = resources.enter_context(count_compilation_starts())
         if config.resume is None:

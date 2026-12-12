@@ -414,3 +414,70 @@ def test_reference_only_uses_both_ports_and_never_promotes_the_student() -> None
     torch.testing.assert_close(
         batch.decisions.kl_coefficient_J, torch.full_like(batch.decisions.kl_coefficient_J, 0.1)
     )
+
+
+def test_half_fixed_opponent_keeps_bc_reference_and_resumes(tmp_path: Path) -> None:
+    def build() -> Any:
+        torch.manual_seed(165)
+        policy = ToyPolicy()
+        opponent = policy.frozen_copy()
+        next(opponent.model.parameters()).add_(0.1)
+        cfg = exp.SamplerConfig(
+            (exp.IdentityCount(1, 1, 100),),
+            (exp.Matchup((1, 1), 1),),
+            (25,),
+            fixed_opponent=True,
+            fixed_percentile=0.5,
+            lambda_min=10,
+            lambda_max=10,
+        )
+        sampler = exp.EpisodeSampler(cfg, exp.development_config(tuple(range(1, 13))), exp.CounterRng(165))
+        engine = exp.RolloutEngine(
+            ((FakeShard(tuple(range(16)), length=67, timeout=True),),),
+            policy,
+            sampler,
+            {0: policy.frozen_copy()},
+            lane_layout="half_fixed",
+        )
+        run = exp.Trainer(
+            engine,
+            exp.TrainConfig(
+                seed=165,
+                actor_optimizer="adam",
+                critic_warmup_updates=1,
+                windows_per_step=32,
+                critic_epochs=1,
+                snapshot_interval=1,
+                warmup_steps=0,
+                league_selection="latest",
+                lane_layout="half_fixed",
+                opponent_sha256="a" * 64,
+            ),
+            opponent=opponent,
+        )
+        engine.initialize()
+        return run
+
+    run = build()
+    assert run.engine.anchors[0] is run.opponent and run.reference is not run.opponent
+    assert list(run.engine.lane_roles.values()).count(0) == 8
+    run.run_update()
+    for match in run.engine.matches.values():
+        for player in match.episode.players:
+            if player.anchor is not None:
+                assert player.identity == 0 and player.percentile == 0.95
+            else:
+                assert player.percentile == 0.5
+    checkpoint = exp.save_checkpoint(run, tmp_path, PROVENANCE)
+    expected, _ = run.run_update()
+    torch.testing.assert_close(
+        expected.decisions.kl_coefficient_J, torch.full_like(expected.decisions.kl_coefficient_J, 10)
+    )
+    restored = build()
+    exp.restore_checkpoint(restored, checkpoint, PROVENANCE)
+    assert restored.engine.anchors[0] is restored.opponent and restored.reference is not restored.opponent
+    actual, _ = restored.run_update()
+    assert exp._batch_hash(expected) == exp._batch_hash(actual)
+    assert len(restored.league) == 1
+    for a, b in zip(restored.policy.model.parameters(), run.policy.model.parameters(), strict=True):
+        torch.testing.assert_close(a, b, rtol=0, atol=0)

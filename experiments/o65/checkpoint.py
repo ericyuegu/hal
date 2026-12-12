@@ -636,6 +636,8 @@ def restore_checkpoint(trainer: Trainer, manifest_path: Path, provenance: dict[s
     restore_exploiters(trainer, saved)
     engine.layout_anchors = [() for _ in engine.groups]
     trainer.reference = engine.anchors[0]
+    if trainer.opponent is not None:
+        engine.anchors[0] = trainer.opponent
     for group_id, group in enumerate(engine.groups):
         for shard_id, shard in enumerate(group):
             shard.restore(zlib.decompress(paths[f"simulator_{group_id}_{shard_id}"].read_bytes()))
