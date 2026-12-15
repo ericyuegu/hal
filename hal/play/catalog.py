@@ -87,7 +87,7 @@ def write_catalog(root: Path) -> Path:
             ModelOption(
                 "u3584",
                 "O65 193M · U3584",
-                "Self-play with ledge penalty · 18 / 4 frames",
+                "Self-play with ledge penalty",
                 "u3584/actor.pt",
                 tuple(
                     Choice(*choice) for choice in identity_choices(verified_checkpoint(root / "u3584/actor.pt").model)

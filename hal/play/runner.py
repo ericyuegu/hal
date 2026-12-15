@@ -22,8 +22,10 @@ from hal.eval.observations import flatten_live_frame
 from hal.play.build_info import source_revision
 from hal.play.checkpoint import checkpoint_kind
 from hal.play.checkpoint import verified_checkpoint
+from hal.play.conditioning import U3584_CONDITION
 from hal.play.conditioning import Conditioning
 from hal.play.conditioning import LiveConditioning
+from hal.play.conditioning import plan_length
 from hal.play.handicap import StockHandicap
 from hal.play.identity import resolve_identity
 from hal.play.inference import Backend
@@ -110,12 +112,12 @@ def create_session(
     )
 
 
-class O59Session:
+class PreparedSession:
     """Keep the verified model and traced program until Dolphin exits."""
 
     def __init__(self, manifest: Path) -> None:
         self.manifest = manifest
-        self.checkpoint = load_o59(manifest)
+        self.checkpoint = load_o59(manifest) if checkpoint_kind(manifest) == "o59" else verified_checkpoint(manifest)
         self.policy: O59Policy | None = None
 
     def close(self) -> None:
@@ -137,7 +139,7 @@ def run_match(
     control_path: Path | None = None,
     session: Session | None = None,
     resume: bool = False,
-    o59_session: O59Session | None = None,
+    prepared_session: PreparedSession | None = None,
 ) -> MatchMetrics:
     iso = Path(settings.iso).expanduser().resolve(strict=True)
     if not iso.is_file() or iso.suffix.lower() not in (".iso", ".ciso", ".gcm"):
@@ -145,15 +147,19 @@ def run_match(
     kind = checkpoint_kind(manifest)
     if settings.model != kind:
         raise ValueError("selected model and checkpoint disagree")
-    if o59_session is not None:
-        if kind != "o59" or manifest != o59_session.manifest:
-            raise ValueError("059 session checkpoint mismatch")
-        checkpoint = o59_session.checkpoint
+    if prepared_session is not None:
+        if kind not in ("o59", "u3584") or manifest != prepared_session.manifest:
+            raise ValueError("practice session checkpoint mismatch")
+        checkpoint = prepared_session.checkpoint
     else:
         checkpoint = load_o59(manifest) if kind == "o59" else verified_checkpoint(manifest)
     delay, replan = settings.timing
-    runtime = "mlx" if kind == "o59" and backend == "mps" else backend
+    runtime = "mlx" if kind in ("o59", "u3584") and backend == "mps" else backend
     precision = "fp32" if isinstance(checkpoint, O59Checkpoint) else checkpoint.model.decoder_precision
+    if kind == "u3584":
+        if backend != "mps":
+            raise ValueError("U3584 practice requires Metal")
+        precision = "fp32"
     revision = source_revision()
     matchup, ports = match_setup(settings)
     selections = {1: settings.player1_identity, 2: settings.player2_identity}
@@ -168,7 +174,7 @@ def run_match(
     # U3584 used fixed inputs throughout training and evaluation. Keep the
     # saved slider values for the other models and record only applied values.
     initial_conditioning = (
-        Conditioning(0.1, 0.5) if kind == "u3584" else Conditioning(settings.lambda_value, settings.percentile)
+        U3584_CONDITION if kind == "u3584" else Conditioning(settings.lambda_value, settings.percentile)
     )
     live = LiveConditioning(None if kind == "u3584" else control_path, initial_conditioning)
     recorded_settings = asdict(settings) | asdict(initial_conditioning)
@@ -187,6 +193,7 @@ def run_match(
         "graphics_backend": graphics_backend,
         "delay": delay,
         "replan": replan,
+        "conditioned_replan": plan_length(replan) if kind == "u3584" else replan,
         "player_ids": dict(zip(ports, player_ids, strict=True)),
         "decoder_precision": precision,
         "conditioning_history": "conditioning-history.jsonl",
@@ -204,27 +211,27 @@ def run_match(
     with torch.inference_mode(), ExitStack() as cleanup:
         torch.set_num_threads(1)
         policy: O59Policy | LocalPolicy
-        if o59_session is not None and o59_session.policy is not None:
-            policy = o59_session.policy
+        if prepared_session is not None and prepared_session.policy is not None:
+            policy = prepared_session.policy
             if (policy.ports, policy.backend, policy.delay, policy.replan) != (ports, backend, delay, replan):
-                raise ValueError("059 session inference configuration changed")
+                raise ValueError("practice session inference configuration changed")
             policy.restart(seed, player_ids)
             policy.set_conditioning(initial_conditioning)
         else:
-            if isinstance(checkpoint, O59Checkpoint):
+            if isinstance(checkpoint, O59Checkpoint) or kind == "u3584":
                 policy = O59Policy(
                     checkpoint, ports, seed=seed, backend=backend, delay=delay, replan=replan, player_ids=player_ids
                 )
-                if o59_session is not None:
-                    o59_session.policy = policy
+                if prepared_session is not None:
+                    prepared_session.policy = policy
             else:
                 policy = LocalPolicy(checkpoint, ports, seed=seed, backend=backend, player_ids=player_ids, delay=delay)
-            if o59_session is None:
+            if prepared_session is None:
                 cleanup.callback(policy.close)
             policy.set_conditioning(initial_conditioning)
             policy.warmup()
-        if isinstance(policy, O59Policy) and o59_session is not None:
-            cleanup.callback(policy.finish_game)
+        if prepared_session is not None and prepared_session.policy is not None:
+            cleanup.callback(prepared_session.policy.finish_game)
         history = cleanup.enter_context((output / "conditioning-history.jsonl").open("w", buffering=1))
         if owns_session:
             cleanup.callback(session.__exit__, None, None, None)
@@ -343,6 +350,7 @@ def run_match(
                 "settings": recorded_settings,
                 "delay": delay,
                 "replan": replan,
+                "conditioned_replan": plan_length(replan) if kind == "u3584" else replan,
                 "lambda": initial_conditioning.lambda_value,
                 "percentile": initial_conditioning.percentile,
                 "final_conditioning": asdict(policy.conditioning),
@@ -359,7 +367,7 @@ def run_match(
                         "p95": float(np.quantile(policy.inference_seconds, 0.95) * 1000),
                         "p99": float(np.quantile(policy.inference_seconds, 0.99) * 1000),
                     }
-                    if isinstance(policy, O59Policy) and policy.inference_seconds
+                    if kind == "o59" and isinstance(policy, O59Policy) and policy.inference_seconds
                     else None
                 ),
             },

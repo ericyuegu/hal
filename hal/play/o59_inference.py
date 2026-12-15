@@ -1,4 +1,4 @@
-"""Batch local 059 observations, retain transformer history, sample delayed controllers."""
+"""Batch local observations, retain transformer history, sample delayed controllers."""
 
 import copy
 from collections.abc import Mapping
@@ -13,6 +13,7 @@ from torch import Tensor
 from torch import nn
 
 from hal.data.schema import MDS_PER_FRAME_DTYPES
+from hal.eval.self_play_checkpoint import EvaluationCheckpoint
 from hal.eval.self_play_policy import evaluation_uniforms
 from hal.inference.gpu_observations import GpuObservationBatch
 from hal.inference.gpu_observations import GpuObservationUpdates
@@ -23,6 +24,8 @@ from hal.inference.observation_history import ObservationHistory
 from hal.inference.observation_history import ObservationLayout
 from hal.models.action_sequence import ActionSequenceTransformer
 from hal.models.action_sequence import ReturnConditioner
+from hal.play.checkpoint import U3584_POLICY
+from hal.play.conditioning import U3584_CONDITION
 from hal.play.conditioning import Conditioning
 from hal.play.identity import validate_player_ids
 from hal.play.inference import Backend
@@ -115,7 +118,7 @@ class O59Step(nn.Module):
 class O59Policy:
     def __init__(
         self,
-        checkpoint: O59Checkpoint,
+        checkpoint: O59Checkpoint | EvaluationCheckpoint,
         ports: tuple[int, ...],
         *,
         seed: int,
@@ -125,13 +128,22 @@ class O59Policy:
         player_ids: tuple[int, ...] | None = None,
     ) -> None:
         if torch.__version__.split("+", 1)[0] != "2.11.0":
-            raise RuntimeError("059 tracing requires tested PyTorch 2.11.0")
-        if (delay, replan) not in ((2, 1), (2, 2), (3, 3), (4, 2), (6, 3), (8, 4)):
+            raise RuntimeError("local tracing requires tested PyTorch 2.11.0")
+        self.rl = isinstance(checkpoint, EvaluationCheckpoint)
+        if self.rl:
+            if (
+                checkpoint.policy_sha256 != U3584_POLICY
+                or backend != "mps"
+                or delay != 18
+                or replan not in (1, 2, 3, 4)
+            ):
+                raise ValueError("unsupported U3584 policy or timing")
+        elif (delay, replan) not in ((2, 1), (2, 2), (3, 3), (4, 2), (6, 3), (8, 4)):
             raise ValueError("unsupported 059 timing")
         if not ports or len(set(ports)) != len(ports) or any(type(p) is not int or p not in (1, 2) for p in ports):
-            raise ValueError("059 requires distinct ports from 1 and 2")
+            raise ValueError("local inference requires distinct ports from 1 and 2")
         if backend not in ("cpu", "mps") or (backend == "mps" and not torch.backends.mps.is_available()):
-            raise ValueError("selected 059 backend is unavailable")
+            raise ValueError("selected desktop backend is unavailable")
         if type(seed) is not int or seed < 0:
             raise ValueError("sampling seed must be nonnegative")
         self.ports, self.seed, self.delay, self.replan = ports, seed, delay, replan
@@ -140,13 +152,14 @@ class O59Policy:
         self.backend = backend
         self.device = torch.device("cpu")
         self.model = checkpoint.model.to(self.device).eval()
-        self.model.temporal.return_conditioner = ScalarConditioner(self.model.temporal.return_conditioner)
+        if not self.rl:
+            self.model.temporal.return_conditioner = ScalarConditioner(self.model.temporal.return_conditioner)
         self.cache = KVCache(self.model, replan, self.device, batch_size=len(ports))
         self.frame, self.last_frame = 0, None
         self.conditioning = Conditioning()
         self.return_value = 0.0
-        self.queue = np.zeros((len(ports), 16, ACTION_DIM), dtype=np.float32)
-        self.pending: Future[np.ndarray] | None = None
+        self.queue = np.zeros((len(ports), delay + replan, ACTION_DIM), dtype=np.float32)
+        self.pending: Future[np.ndarray | None] | None = None
         self.pending_start = 0
         flat = {name: 0 if np.dtype(MDS_PER_FRAME_DTYPES[name]).kind == "i" else 0.0 for name in OBSERVATION_FIELDS}
         self.histories = tuple(
@@ -161,7 +174,7 @@ class O59Policy:
         self.uniforms = torch.full((delay + replan, 4, len(ports)), 0.5, device=self.device)
         self.values = torch.zeros(len(ports), device=self.device)
         self.engine: AppleStep | None = None
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hal-o59")
+        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hal-play")
         try:
             if backend == "mps":
                 from hal.play.apple import AppleStep
@@ -196,6 +209,12 @@ class O59Policy:
 
     @torch.inference_mode()
     def warmup(self) -> None:
+        if self.engine is not None and self.rl:
+            for _ in range(8):
+                self.executor.submit(self.engine.plan, self.batch, self.uniforms[: self.replan].numpy()).result()
+            self.executor.submit(self.engine.reset).result()
+            self.queue.fill(0)
+            return
         if self.engine is not None:
             for _ in range(8):
                 self.executor.submit(
@@ -208,11 +227,18 @@ class O59Policy:
         self.cache.reset()
 
     def set_conditioning(self, values: Conditioning) -> None:
+        if isinstance(self.checkpoint, EvaluationCheckpoint):
+            if values != U3584_CONDITION:
+                raise ValueError("U3584 uses fixed conditioning")
+            self.conditioning = values
+            return
         self.conditioning = values
         self.return_value = float(np.quantile(self.checkpoint.positive_returns, values.percentile, method="linear"))
 
     def finish_game(self) -> None:
         self._accept(wait=True)
+        if self.engine is not None and self.rl:
+            self.executor.submit(self.engine.finish).result()
 
     @torch.inference_mode()
     def restart(self, seed: int, player_ids: tuple[int, ...]) -> None:
@@ -229,7 +255,7 @@ class O59Policy:
 
     def close(self) -> None:
         try:
-            self._accept(wait=True)
+            self.finish_game()
         finally:
             self.executor.shutdown(wait=True, cancel_futures=True)
 
@@ -237,13 +263,15 @@ class O59Policy:
         if self.pending is None or (not wait and not self.pending.done()):
             return
         actions = self.pending.result()
-        for offset in range(self.replan):
-            self.queue[:, (self.pending_start + offset) % 16] = actions[:, offset]
         self.pending = None
+        if actions is None:
+            return
+        for offset in range(self.replan):
+            self.queue[:, (self.pending_start + offset) % self.queue.shape[1]] = actions[:, offset]
 
     def due_actions(self) -> Mapping[Slot, np.ndarray]:
         self._accept(wait=self.pending is not None and self.frame >= self.pending_start)
-        due = self.queue[:, self.frame % 16].copy()
+        due = self.queue[:, self.frame % self.queue.shape[1]].copy()
         return {Slot(0, p): due[i : i + 1] for i, p in enumerate(self.ports)}
 
     @torch.inference_mode()
@@ -264,12 +292,12 @@ class O59Policy:
 
     def plan_rows(self, rows: Mapping[Slot, Sequence[ObservationRow]]) -> Mapping[Slot, np.ndarray]:
         if set(rows) != {Slot(0, p) for p in self.ports} or any(len(v) != 1 for v in rows.values()):
-            raise ValueError("059 needs a simultaneous observation for each port")
+            raise ValueError("local inference needs a simultaneous observation for each port")
         observations = [rows[Slot(0, p)][0] for p in self.ports]
         frame_id = observations[0].frame_id
         reset = observations[0].reset or self.last_frame is None
         if any(r.frame_id != frame_id or r.reset != observations[0].reset for r in observations):
-            raise ValueError("059 observations must share frame and reset markers")
+            raise ValueError("local observations must share frame and reset markers")
         if reset:
             self._accept(wait=True)
             self.cache.reset()
@@ -281,7 +309,7 @@ class O59Policy:
                 h.reset()
                 s.reset()
         elif frame_id != self.last_frame + 1:
-            raise ValueError("059 observations must be consecutive")
+            raise ValueError("local observations must be consecutive")
         self.last_frame = frame_id
         for h, s, row in zip(self.histories, self.stages, observations, strict=True):
             if row.action.shape != (ACTION_DIM,) or not np.isfinite(row.action).all():
@@ -290,17 +318,22 @@ class O59Policy:
             h.gather(project_observation_columns(row.flat, OBSERVATION_FIELDS), action)
             h.push()
             s.push(action)
-        if self.frame % self.replan == self.replan - 1:
+        if self.frame % self.replan == (0 if self.rl else self.replan - 1):
             self._accept(wait=True)
             self.batch.gather(self.stages, self.player_ids)
-            prefix = self.queue[:, (self.frame + np.arange(self.delay)) % 16].copy()
+            count = self.replan if self.rl else self.delay + self.replan
             uniforms = np.concatenate(
-                [evaluation_uniforms(self.seed, p - 1, self.frame, self.delay + self.replan) for p in self.ports],
+                [evaluation_uniforms(self.seed, p - 1, self.frame, count) for p in self.ports],
                 axis=2,
             )
-            self.pending_start = self.frame + self.delay
-            self.pending = self.executor.submit(self._infer, prefix, uniforms, self.return_value)
-        due = self.queue[:, self.frame % 16].copy()
-        self.queue[:, self.frame % 16] = 0
+            if self.engine is not None and self.rl:
+                self.pending_start = self.frame + self.delay - self.engine.readback_lag * self.replan
+                self.pending = self.executor.submit(self.engine.plan, self.batch, uniforms)
+            else:
+                prefix = self.queue[:, (self.frame + np.arange(self.delay)) % self.queue.shape[1]].copy()
+                self.pending_start = self.frame + self.delay
+                self.pending = self.executor.submit(self._infer, prefix, uniforms, self.return_value)
+        due = self.queue[:, self.frame % self.queue.shape[1]].copy()
+        self.queue[:, self.frame % self.queue.shape[1]] = 0
         self.frame += 1
         return {Slot(0, p): due[i : i + 1] for i, p in enumerate(self.ports)}

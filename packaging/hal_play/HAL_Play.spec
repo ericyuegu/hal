@@ -37,5 +37,5 @@ exe = EXE(
 collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="HAL Runtime")
 app = BUNDLE(
     collection, name="HAL.app", bundle_identifier="com.ericyuegu.hal-play-120",
-    info_plist={"CFBundleShortVersionString": "1.5.2", "CFBundleVersion": "152", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
+    info_plist={"CFBundleShortVersionString": "1.5.3", "CFBundleVersion": "153", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
 )

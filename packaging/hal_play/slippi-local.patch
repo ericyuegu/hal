@@ -25,28 +25,36 @@ index 90f9a87..b54f464 100644
  	target_link_libraries("${DOLPHIN_EXE}" PUBLIC slippi_rust_extensions)
  
  	if(APPLE)
-diff --git a/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm b/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm
-index a4e4bd9..a22267d 100644
---- a/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm
-+++ b/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm
-@@ -3,6 +3,7 @@
- // Refer to the license.txt file included.
- 
- #include <sstream>
+diff --git a/Source/Core/Core/Slippi/SlippiSpectate.cpp b/Source/Core/Core/Slippi/SlippiSpectate.cpp
+--- a/Source/Core/Core/Slippi/SlippiSpectate.cpp
++++ b/Source/Core/Core/Slippi/SlippiSpectate.cpp
+@@ -1,0 +2,2 @@
++#include "Common/Event.h"
++
+@@ -5,0 +8,2 @@
++
++static Common::Event frame_ready;
+@@ -31,0 +36,2 @@
++	if (length && (payload[0] == 0x3C || payload[0] == 0x3E || payload[0] == 0x39))
++		frame_ready.Set();
+@@ -328 +334 @@
+-		while (enet_host_service(server, &event, 1) > 0)
++		while (enet_host_service(server, &event, 0) > 0)
+@@ -368,0 +375,2 @@
++		// Wake on completed frames while polling for new spectator connections.
++		frame_ready.WaitFor(std::chrono::milliseconds(1));
+diff --git a/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm b/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
+--- a/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
++++ b/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
+@@ -0,0 +1 @@
 +#include <chrono>
- 
- #include <Cocoa/Cocoa.h>
- #include <Foundation/Foundation.h>
-@@ -52,24 +53,29 @@
- 
- void Keyboard::UpdateInput()
- {
+@@ -159,8 +160,7 @@
 -  CGRect bounds = CGRectZero;
--  uint32_t windowid[1] = {m_windowid};
+-  CGWindowID windowid[1] = {m_windowid};
 -  CFArrayRef windowArray = CFArrayCreate(nullptr, (const void**)windowid, 1, nullptr);
 -  CFArrayRef windowDescriptions = CGWindowListCreateDescriptionFromArray(windowArray);
 -  CFDictionaryRef windowDescription =
--      (CFDictionaryRef)CFArrayGetValueAtIndex((CFArrayRef)windowDescriptions, 0);
+-      static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(windowDescriptions, 0));
 -
 -  if (CFDictionaryContainsKey(windowDescription, kCGWindowBounds))
 +  // Several keyboards can poll the same window four times per emulated frame.
@@ -56,9 +64,9 @@ index a4e4bd9..a22267d 100644
 +  static thread_local CGWindowID cached_window = 0;
 +  const auto now = Clock::now();
 +  if (m_windowid != cached_window || now >= next_refresh)
-   {
+@@ -168,5 +168,12 @@
 -    CFDictionaryRef boundsDictionary =
--        (CFDictionaryRef)CFDictionaryGetValue(windowDescription, kCGWindowBounds);
+-        static_cast<CFDictionaryRef>(CFDictionaryGetValue(windowDescription, kCGWindowBounds));
 -
 -    if (boundsDictionary != nullptr)
 -      CGRectMakeWithDictionaryRepresentation(boundsDictionary, &bounds);
@@ -74,12 +82,55 @@ index a4e4bd9..a22267d 100644
 +      CFRelease(descriptions);
 +    cached_window = m_windowid;
 +    next_refresh = now + std::chrono::milliseconds(100);
-   }
+@@ -174,3 +181,2 @@
 -
 -  CFRelease(windowDescriptions);
 -  CFRelease(windowArray);
 +  if (CGRectIsEmpty(bounds))
 +    return;
- 
-   CGEventRef event = CGEventCreate(nil);
-   CGPoint loc = CGEventGetLocation(event);
+diff --git a/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm b/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm
+--- a/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm
++++ b/Source/Core/InputCommon/ControllerInterface/OSX/OSXKeyboard.mm
+@@ -5,0 +6 @@
++#include <chrono>
+@@ -55,14 +56,20 @@
+-  CGRect bounds = CGRectZero;
+-  uint32_t windowid[1] = {m_windowid};
+-  CFArrayRef windowArray = CFArrayCreate(nullptr, (const void**)windowid, 1, nullptr);
+-  CFArrayRef windowDescriptions = CGWindowListCreateDescriptionFromArray(windowArray);
+-  CFDictionaryRef windowDescription =
+-      (CFDictionaryRef)CFArrayGetValueAtIndex((CFArrayRef)windowDescriptions, 0);
+-
+-  if (CFDictionaryContainsKey(windowDescription, kCGWindowBounds))
+-  {
+-    CFDictionaryRef boundsDictionary =
+-        (CFDictionaryRef)CFDictionaryGetValue(windowDescription, kCGWindowBounds);
+-
+-    if (boundsDictionary != nullptr)
+-      CGRectMakeWithDictionaryRepresentation(boundsDictionary, &bounds);
++  // Several keyboards can poll the same window four times per emulated frame.
++  using Clock = std::chrono::steady_clock;
++  static thread_local Clock::time_point next_refresh;
++  static thread_local CGRect bounds = CGRectZero;
++  static thread_local CGWindowID cached_window = 0;
++  const auto now = Clock::now();
++  if (m_windowid != cached_window || now >= next_refresh)
++  {
++    CFArrayRef descriptions = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, m_windowid);
++    if (descriptions && CFArrayGetCount(descriptions) > 0)
++    {
++      auto description = (CFDictionaryRef)CFArrayGetValueAtIndex(descriptions, 0);
++      auto rect = (CFDictionaryRef)CFDictionaryGetValue(description, kCGWindowBounds);
++      if (rect)
++        CGRectMakeWithDictionaryRepresentation(rect, &bounds);
++    }
++    if (descriptions)
++      CFRelease(descriptions);
++    cached_window = m_windowid;
++    next_refresh = now + std::chrono::milliseconds(100);
+@@ -70,3 +77,2 @@
+-
+-  CFRelease(windowDescriptions);
+-  CFRelease(windowArray);
++  if (CGRectIsEmpty(bounds))
++    return;

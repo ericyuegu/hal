@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 from hal.play.conditioning import Conditioning
+from hal.play.conditioning import plan_length
 from hal.play.identity import validate_identity_selection
 
 O59_TIMINGS = {"2/1": (2, 1), "2/2": (2, 2), "3/3": (3, 3), "4/2": (4, 2), "6/3": (6, 3), "8/4": (8, 4)}
@@ -60,16 +61,18 @@ class Settings:
     player1_identity: str = "masked"
     player2_identity: str = "masked"
     uncapped: bool = False
+    u3584_replan: int = 4
 
     @property
     def timing(self) -> tuple[int, int]:
         if self.model == "u3584":
-            return (18, 4)
+            return (18, self.u3584_replan)
         if self.model != "o59":
             return (8, 4)
         return O59_TIMINGS[self.o59_timing]
 
     def __post_init__(self) -> None:
+        plan_length(self.u3584_replan)
         if type(self.uncapped) is not bool:
             raise ValueError("uncapped must be a boolean")
         Conditioning(self.lambda_value, self.percentile)
@@ -99,7 +102,7 @@ def application_directory() -> Path:
 def save_settings(path: Path, settings: Settings) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".partial")
-    temporary.write_text(json.dumps({"version": 6, **asdict(settings)}, indent=2) + "\n")
+    temporary.write_text(json.dumps({"version": 7, **asdict(settings)}, indent=2) + "\n")
     temporary.replace(path)
 
 
@@ -122,7 +125,9 @@ def load_settings(path: Path) -> Settings:
         expected |= {"player1_identity", "player2_identity"}
     if version >= 6:
         expected |= {"uncapped"}
-    if version not in (1, 2, 3, 4, 5, 6):
+    if version >= 7:
+        expected |= {"u3584_replan"}
+    if version not in (1, 2, 3, 4, 5, 6, 7):
         raise ValueError("unsupported HAL Play settings version")
     if set(data) != expected:
         raise ValueError("unsupported HAL Play settings fields")
@@ -142,4 +147,5 @@ def load_settings(path: Path) -> Settings:
         data.get("player1_identity", "masked"),
         data.get("player2_identity", "masked"),
         data.get("uncapped", False),
+        data.get("u3584_replan", 4),
     )

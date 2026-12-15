@@ -67,6 +67,7 @@ def test_settings_migrate_then_preserve_selected_model_and_live_values(tmp_path:
     path = tmp_path / "settings.json"
     old = asdict(Settings())
     for name in (
+        "u3584_replan",
         "uncapped",
         "player1_identity",
         "player2_identity",

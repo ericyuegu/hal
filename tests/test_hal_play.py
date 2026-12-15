@@ -417,3 +417,21 @@ def test_v4_depth_zero_scalar_actor_preserves_the_policy(tmp_path: Path) -> None
     torch.save(data, target)
     with pytest.raises(ValueError, match="invalid v4 critic"):
         load_evaluation_checkpoint(target, device=torch.device("cpu"))
+
+
+@pytest.mark.parametrize("interval", [1, 2, 3, 4])
+def test_u3584_interval_is_independent_of_059(tmp_path: Path, interval: int) -> None:
+    path = tmp_path / "settings.json"
+    save_settings(path, Settings(model="u3584", u3584_replan=interval, o59_timing="3/3"))
+    loaded = load_settings(path)
+    assert loaded.timing == (18, interval)
+    assert replace(loaded, model="o59").timing == (3, 3)
+
+
+@pytest.mark.parametrize("interval", [0, 5, True, 1.5, "2"])
+def test_u3584_rejects_invalid_interval(tmp_path: Path, interval: object) -> None:
+    path = tmp_path / "settings.json"
+    save_settings(path, Settings())
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"u3584_replan": interval}))
+    with pytest.raises(ValueError, match="replan interval"):
+        load_settings(path)

@@ -74,7 +74,8 @@ enum SettingsError: LocalizedError {
     var errorDescription: String? { "HAL settings or bundled models are invalid." }
 }
 struct PlaySettings: Codable, Equatable {
-    var version = 6
+    var version = 7
+    var u3584_replan = 4
     var uncapped = false
     var slippi = ""
     var iso = ""
@@ -103,15 +104,17 @@ struct PlaySettings: Codable, Equatable {
         let v3 = v2.union(["player1_character", "player1_sd_stocks", "player2_sd_stocks"])
         let v4 = v3.union(["o59_timing"])
         let v5 = v4.union(["player1_identity", "player2_identity"])
-        guard (1...6).contains(version), Set(raw.keys) == [fields, v2, v3, v4, v5, v5.union(["uncapped"])][version - 1] else { throw SettingsError.invalid }
+        let v6 = v5.union(["uncapped"])
+        guard (1...7).contains(version), Set(raw.keys) == [fields, v2, v3, v4, v5, v6, v6.union(["u3584_replan"])][version - 1] else { throw SettingsError.invalid }
         if version < 2 { raw["model"] = "o65"; raw["lambda_value"] = 1.0; raw["percentile"] = 0.95 }
         if version < 3 { raw["player1_character"] = raw["character"]; raw["player1_sd_stocks"] = 0; raw["player2_sd_stocks"] = 0 }
         if version < 4 { raw["o59_timing"] = "6/3" }
         if version < 5 { raw["player1_identity"] = "masked"; raw["player2_identity"] = "masked" }
         if version < 6 { raw["uncapped"] = false }
-        raw["version"] = 6
+        if version < 7 { raw["u3584_replan"] = 4 }
+        raw["version"] = 7
         let settings = try JSONDecoder().decode(PlaySettings.self, from: JSONSerialization.data(withJSONObject: raw))
-        guard settings.lambda_value.isFinite, (0.01...100).contains(settings.lambda_value),
+        guard (1...4).contains(settings.u3584_replan), settings.lambda_value.isFinite, (0.01...100).contains(settings.lambda_value),
               settings.percentile.isFinite, (0.1...0.999).contains(settings.percentile),
               (0...4).contains(settings.player1_sd_stocks), (0...4).contains(settings.player2_sd_stocks),
               ["2/1", "2/2", "3/3", "4/2", "6/3", "8/4"].contains(settings.o59_timing),

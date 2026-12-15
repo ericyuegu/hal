@@ -18,6 +18,15 @@ class Conditioning:
                 raise ValueError("conditioning requires lambda in [0.01, 100] and u in [0.1, 0.999]")
 
 
+U3584_CONDITION = Conditioning(0.1, 0.5)
+
+
+def plan_length(interval: int) -> int:
+    if type(interval) is not int or interval not in (1, 2, 3, 4):
+        raise ValueError("unsupported U3584 replan interval")
+    return 2 if interval <= 2 else 4
+
+
 @dataclass(frozen=True, slots=True)
 class ConditioningUpdate:
     revision: int

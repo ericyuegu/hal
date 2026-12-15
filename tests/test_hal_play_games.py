@@ -19,9 +19,11 @@ from hal.sim.session import PlayerSetup
 from hal.sim.session import Session
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
 def test_settings_migrate_both_characters(tmp_path: Path, version: int) -> None:
     raw = asdict(Settings(character="FALCO", player1_character="MARTH"))
+    if version < 7:
+        raw.pop("u3584_replan")
     if version < 6:
         raw.pop("uncapped")
     if version < 5:
@@ -43,7 +45,7 @@ def test_settings_migrate_both_characters(tmp_path: Path, version: int) -> None:
     assert settings.player1_character == ("MARTH" if version >= 3 else "FALCO")
     save_settings(path, settings)
     assert load_settings(path) == settings
-    assert json.loads(path.read_text())["version"] == 6
+    assert json.loads(path.read_text())["version"] == 7
 
 
 def test_watch_characters_are_independent() -> None:
@@ -206,7 +208,7 @@ def test_stopping_during_a_frame_records_completed_frames(
     monkeypatch.setattr(runner, "verified_checkpoint", lambda _: checkpoint)
     monkeypatch.setattr(runner, "resolve_identity", lambda *_: 0)
     local = Mock(return_value=Mock(conditioning=runner.Conditioning()))
-    monkeypatch.setattr(runner, "LocalPolicy", local)
+    monkeypatch.setattr(runner, "O59Policy" if model == "u3584" else "LocalPolicy", local)
     monkeypatch.setattr(runner, "source_revision", lambda: "test")
     session = Mock()
     post = {"character": 1, "stock": 4, "airborne": False}
@@ -214,7 +216,7 @@ def test_stopping_during_a_frame_records_completed_frames(
     session.start_match.return_value = frame
     session.step.side_effect = [(frame, True), SessionCanceled("stop")]
     result = runner.run_match(
-        Settings(iso=str(iso), mode="play", model=model, player2_sd_stocks=1),
+        Settings(iso=str(iso), mode="play", model=model, player2_sd_stocks=1, u3584_replan=3),
         tmp_path / "manifest.json",
         tmp_path,
         lambda: session.step.call_count == 2,
@@ -231,6 +233,8 @@ def test_stopping_during_a_frame_records_completed_frames(
         assert recorded["settings"]["percentile"] == values.percentile
         assert recorded["settings"]["lambda_value"] == values.lambda_value
         assert recorded["settings"]["stage"] == "DREAMLAND"
+        assert recorded["replan"] == (3 if model == "u3584" else 4)
+        assert recorded["conditioned_replan"] == 4
     assert json.loads((tmp_path / "metrics.json").read_text())["frames"] == 1
 
 

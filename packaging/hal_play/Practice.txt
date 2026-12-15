@@ -19,8 +19,9 @@ macOS 14 or later, Rosetta, a GameCube adapter and your own NTSC Melee 1.02 disc
 
 Open the sliders button and choose Model > O65 193M · U3584 to play the
 new self-play policy. Use Off (masked) for the tested bot identity.
-This policy uses an 18-frame delay and plans every four frames. It can
-still stall at the ledge. The default model is still 059.
+Choose a replan interval of 2 or 4 frames. The experimental settings 1 and 3
+shorten each plan by a frame. The delay stays at 18 frames.
+The bot can still stall at the ledge. The default model is still 059.
 For a speed test without a controller, choose CPU match and enable Uncapped speed.
 Start a match, wait at least 30 seconds after play begins, then click End session.
 Record the average fps, timing, Mac chip and macOS version. Logs & replays opens

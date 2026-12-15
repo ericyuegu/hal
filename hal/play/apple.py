@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+from collections import deque
 from collections.abc import Sequence
 from typing import cast
 
@@ -16,6 +18,9 @@ from hal.models.action_sequence import TemporalBlock
 from hal.models.attention import Block
 from hal.models.controller_codec import CONTROLLER_DECODE_ORDER as ORDER
 from hal.models.controller_codec import CONTROLLER_GROUP_NAMES as GROUPS
+from hal.models.self_play import SelfPlayTransformer
+from hal.play.conditioning import U3584_CONDITION
+from hal.play.conditioning import plan_length
 from hal.wire import ACTION_DIM
 
 
@@ -64,11 +69,31 @@ class Encoder(torch.nn.Module):
 
 
 class AppleStep:
-    """Run the verified 059 transformer on Metal. Stage tokens and unpack actions on the CPU."""
+    """Run the desktop transformer on Metal. Stage tokens and unpack actions on the CPU."""
+
+    readback_lag = 2
 
     @torch.inference_mode()
     def __init__(self, model: ActionSequenceTransformer, batch: GpuObservationBatch, delay: int, replan: int) -> None:
         cfg = model.cfg
+        self.rl = isinstance(model, SelfPlayTransformer)
+        self.mods = None
+        if isinstance(model, SelfPlayTransformer):
+            # For shorter intervals, commit only the requested prefix of a trained plan.
+            condition = model.ranges.normalize(
+                torch.tensor([math.log(U3584_CONDITION.lambda_value)]),
+                torch.tensor([delay]),
+                torch.tensor([plan_length(replan)]),
+                percentile=torch.tensor([U3584_CONDITION.percentile]),
+            )
+            self.mods = [
+                tuple(mx.split(array(v).reshape(1, 1, -1), 4, axis=-1))
+                for v in model.temporal.return_conditioner(
+                    condition[:, 3] * 120, torch.ones(1, dtype=torch.bool), condition
+                )
+            ]
+            mx.eval(self.mods)
+
         if (
             cfg.d_model,
             cfg.n_layers,
@@ -79,10 +104,10 @@ class AppleStep:
             cfg.temporal_heads,
             cfg.temporal_layers,
             cfg.action_embed_dim,
-        ) != (1024, 12, 16, 256, 0, 1024, 16, 6, 32):
-            raise ValueError("unsupported 059 transformer dimensions")
+        ) != (1024, 6 if self.rl else 12, 16, 256, 0, 1024, 16, 8 if self.rl else 6, 32):
+            raise ValueError("unsupported desktop transformer dimensions")
         if mx.default_device() != mx.gpu:
-            raise RuntimeError("MLX requires Metal for local 059 inference")
+            raise RuntimeError("MLX requires Metal for local inference")
         self.b = batch.floats.shape[0]
         self.d = delay
         self.r = replan
@@ -121,12 +146,17 @@ class AppleStep:
         self.offset = self.w["offset_embedding.weight"][1 : delay + replan + 1] @ offset.T
         self.freq = array(cast(Block, model.trunk.blocks[0]).attn.rotary.inv_freq)
         self.compiled = mx.compile(self.forward)
+        self.pending: deque[mx.array] = deque()
+        self.empty = torch.zeros(self.b, 0, ACTION_DIM)
         self.reset()
 
     def reset(self) -> None:
-        self.pos = 0
+        self.finish()
+        self.prefix = array(self.codec.quantize(torch.zeros(self.b, self.d, ACTION_DIM)).int())
+        # RL decides on frame zero. Mask the empty staging slots before it.
+        self.pos = 1 - self.r if self.rl else 0
         # Retain 255 prior frames. Each new query includes itself in the 256-frame window.
-        self.kv = [mx.zeros((self.b, 16, 255, 64)) for _ in range(26)]
+        self.kv = [mx.zeros((self.b * (2 if self.rl else 1), 16, 255, 64)) for _ in range(2 * (len(self.layers) + 1))]
 
     def linear(self, x: mx.array, k: str) -> mx.array:
         y = x @ self.w[k + ".weight"].T
@@ -149,7 +179,17 @@ class AppleStep:
         positions = pos + mx.arange(r)
         angles = self.angles(positions)
         slots = mx.arange(255 + r) - 255
-        mask = (slots >= -pos) & (slots <= mx.arange(r)[:, None]) & (slots > mx.arange(r)[:, None] - 256)
+        if self.rl:
+            # Alternate 256-frame histories, restarting a different copy every 128 frames.
+            # A three-frame update can straddle a restart, so mask each query separately.
+            x = mx.concatenate([x, x], axis=0)
+            phase = positions % 256
+            age = mx.stack([phase, (phase + 128) % 256])
+            start = mx.maximum(0, positions - age)
+            keep = (pos + slots >= start[:, :, None]) & (slots <= mx.arange(r)[:, None])
+            mask = mx.repeat(keep, self.b, axis=0)[:, None]
+        else:
+            mask = (slots >= -pos) & (slots <= mx.arange(r)[:, None]) & (slots > mx.arange(r)[:, None] - 256)
         updated = []
 
         def append(i: int, k: mx.array, v: mx.array) -> tuple[mx.array, mx.array]:
@@ -165,15 +205,29 @@ class AppleStep:
             f = norm(x) @ up.T
             x = x + b * ((f * (1 + mx.erf(f * 0.7071067811865476)) * 0.5) @ down.T)
         x = norm(x)
-        hk, hv = append(12, *mx.split(self.linear(norm(x), "history_attention.key_value"), 2, axis=-1))
+        hk, hv = append(len(self.layers), *mx.split(self.linear(norm(x), "history_attention.key_value"), 2, axis=-1))
+        if self.rl:
+            # Use the older stream for context until its next restart.
+            use_first = (positions[-1] < 256) | (positions[-1] % 256 >= 128)
+
+            def active(t: mx.array) -> mx.array:
+                return mx.where(use_first, t[: self.b], t[self.b :])
+
+            x, hk, hv = active(x), active(hk), active(hv)
+            mask = active(mask)[:, :, -1:, :]
+        else:
+            mask = mask[-1:]
         last = x[:, -1]
         bias = norm(last) @ self.bias.T + self.w["token_projection.bias"]
         trunk = {g: self.head(norm(last), "trunk_outputs." + g) for g in GROUPS}
-        ret = silu(self.linear(value / 120, "return_conditioner.embedding"))
-        mods = [
-            mx.split(self.linear(ret, "return_conditioner.projections." + str(i))[:, None], 4, axis=-1)
-            for i in range(6)
-        ]
+        if self.mods is not None:
+            mods = self.mods
+        else:
+            ret = silu(self.linear(value / 120, "return_conditioner.embedding"))
+            mods = [
+                tuple(mx.split(self.linear(ret, "return_conditioner.projections." + str(i))[:, None], 4, axis=-1))
+                for i in range(len(self.decoder))
+            ]
         memory: list[tuple[mx.array, mx.array]] = []
         result = []
         embedded: dict[str, mx.array] = {}
@@ -202,7 +256,7 @@ class AppleStep:
                 x = x + b * (silu(((1 + u) * norm(x) + v) @ up.T) @ down.T)
                 if i == 0:
                     hq = rotate(self.linear(norm(x), "history_attention.query"), self.angles(positions[-1:]))
-                    x = x + self.h * self.linear(attention(hq, hk, hv, mask[-1:]), "history_attention.output")
+                    x = x + self.h * self.linear(attention(hq, hk, hv, mask), "history_attention.output")
             state = norm(x[:, -1])
             picks = {}
             embedded = {}
@@ -225,13 +279,39 @@ class AppleStep:
                 positive = probs > 0
                 end = mx.max(mx.where(positive, idx, -1), axis=-1, keepdims=True)
                 crossed = (
-                    cdf / cdf[:, -1:] > mx.minimum(uniforms[depth, GROUPS.index(g), :, None], 0.9999999403953552)
+                    cdf / cdf[:, -1:]
+                    > mx.minimum(
+                        uniforms[depth - d if self.rl else depth, GROUPS.index(g), :, None], 0.9999999403953552
+                    )
                 ) | (idx == end)
                 pick = mx.min(mx.where(positive & crossed, idx, probs.shape[-1]), axis=-1)
                 picks[g] = pick
                 embedded[g] = self.emb[g][pick]
             result.append(mx.stack([picks[g] for g in GROUPS], axis=-1))
         return mx.stack(result, axis=1), last, *updated
+
+    def finish(self) -> None:
+        if self.pending:
+            mx.eval(self.kv, self.prefix)
+            self.pending.clear()
+
+    @torch.inference_mode()
+    def plan(self, batch: GpuObservationBatch, uniforms: np.ndarray) -> np.ndarray | None:
+        # Keep the forced prefix on Metal so a new decision can use pending predictions.
+        x, observed = self.encoder(batch.floats, batch.cats, batch.player, batch.raw_actions, self.empty)
+        previous = mx.concatenate([array(observed), self.prefix], axis=1)
+        actions, self.hidden, *self.kv = self.compiled(
+            array(x), previous, mx.array(uniforms), mx.array(0.0), mx.array(self.pos, mx.int32), *self.kv
+        )
+        self.prefix = mx.concatenate([self.prefix[:, self.r :], actions], axis=1)
+        mx.async_eval(actions, self.prefix, self.hidden, *self.kv)
+        self.pending.append(actions)
+        self.pos += self.r
+        # At R=4 the oldest plan is still ten frames from its first input.
+        if len(self.pending) <= self.readback_lag:
+            return None
+        indices = self.pending.popleft()
+        return self.codec.dequantize(torch.from_numpy(np.array(indices)).long()).numpy()
 
     @torch.inference_mode()
     def step(self, batch: GpuObservationBatch, prefix: np.ndarray, uniforms: np.ndarray, value: float) -> np.ndarray:

@@ -17,7 +17,11 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try JSONSerialization.data(withJSONObject: old).write(to: path)
     var migrated = try PlaySettings.load(path, catalog: catalog)
     try require(migrated.model == "o65" && migrated.percentile == 0.95 && migrated.lambda_value == 1, "settings migration failed")
-    try require(migrated.o59_timing == "6/3" && migrated.version == 6 && !migrated.uncapped, "059 timing migration failed")
+    try require(migrated.o59_timing == "6/3" && migrated.version == 7 && migrated.u3584_replan == 4 && !migrated.uncapped, "059 timing migration failed")
+    migrated.model = "u3584"
+    migrated.u3584_replan = 3
+    try migrated.save(path)
+    try require(try PlaySettings.load(path, catalog: catalog) == migrated, "U3584 interval failed")
     migrated.model = "o59"; migrated.o59_timing = "4/2"; migrated.percentile = 0.3; migrated.lambda_value = 10
     try require(migrated.player1_identity == "masked" && migrated.player2_identity == "masked", "identity migration failed")
     migrated.player1_identity = "rank:MASTER"; migrated.player2_identity = "rank:DIAMOND"

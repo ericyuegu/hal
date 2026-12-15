@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from hal.play.catalog import write_catalog
+from hal.play.slippi import LEGACY_LOCAL_SHA256
 from hal.play.slippi import LOCAL_SHA256
 from hal.play.slippi import resolve_slippi
 
@@ -51,7 +52,7 @@ def main() -> None:
     assets = parser.parse_args().assets.resolve(strict=True)
     slippi = assets / "Slippi Local.app"
     with resolve_slippi(slippi).open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != LOCAL_SHA256:
+        if hashlib.file_digest(stream, "sha256").hexdigest() not in (LOCAL_SHA256, LEGACY_LOCAL_SHA256):
             raise ValueError("Unexpected Slippi Local executable")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", slippi], check=True)
     write_catalog(root / "hal/play")

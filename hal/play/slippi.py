@@ -13,7 +13,8 @@ from hal.sim.netplay import tested_dolphin_version
 
 MAC_DMG_SHA256 = "f9732bc93370f74dc4dd52194a5182018b4272b1dfbb4cb001a972b9b89ae82f"
 MAC_EXECUTABLE_SHA256 = "854605a2db08be12b5300f27980772349a3107ebcc243cc82cfd71c5d48eae8b"
-LOCAL_SHA256 = "83bae24e41f95574441eceef53d5879595d4c1bfa8f78a4c2ecd966e4668788b"
+LOCAL_SHA256 = "35731f29d12d782040e22a212eeaf2c9e56f0f21f09e5638d035b269396661ec"
+LEGACY_LOCAL_SHA256 = "83bae24e41f95574441eceef53d5879595d4c1bfa8f78a4c2ecd966e4668788b"
 MAC_RELEASE = "https://github.com/project-slippi/Ishiiruka/releases/tag/v3.6.4"
 
 
@@ -36,7 +37,7 @@ def local_dolphin_version(executable: Path) -> melee.console.DolphinVersion:
         return tested_dolphin_version(str(executable))
     with executable.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    if digest not in (MAC_EXECUTABLE_SHA256, LOCAL_SHA256):
+    if digest not in (MAC_EXECUTABLE_SHA256, LEGACY_LOCAL_SHA256, LOCAL_SHA256):
         raise ValueError(
             f"unsupported local Slippi executable (sha256 {digest}); select Slippi Local or official Slippi 3.6.4"
         )

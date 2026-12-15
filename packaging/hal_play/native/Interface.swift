@@ -172,7 +172,16 @@ struct PlayWindow: View {
                 SelectRow(label: watching ? "Player 2 identity" : "Bot identity", value: $controller.settings.player2_identity, choices: controller.selectedPolicy.identities)
                 Group {
                     if controller.settings.model == "u3584" {
-                        Text("18-frame delay · Plans every 4 frames · Fixed conditioning")
+                        Picker("Replan interval (frames)", selection: $controller.settings.u3584_replan) {
+                            ForEach(1...4, id: \.self) { interval in
+                                Text(String(interval)).tag(interval)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(controller.running)
+                        Text(controller.settings.u3584_replan.isMultiple(of: 2)
+                             ? "18-frame delay"
+                             : "18-frame delay. Experimental shortened plan.")
                             .foregroundStyle(.secondary)
                     } else {
                         HStack {
