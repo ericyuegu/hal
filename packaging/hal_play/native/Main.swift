@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 func exerciseNote(_ message: String) {
-    if CommandLine.arguments.contains("--exercise") { fputs("HAL Play: \(message)\n", stderr) }
+    if CommandLine.arguments.contains("--exercise") { fputs("HAL: \(message)\n", stderr) }
 }
 
 @MainActor
@@ -29,7 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct HALApplication: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     var body: some Scene {
-        Window("HAL Play", id: "main") {
+        Window("HAL", id: "main") {
             PlayWindow(controller: AppDelegate.controller)
                 .onAppear {
                     if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--exercise" {
@@ -81,9 +81,9 @@ enum Entry {
             }
             HALApplication.main()
         } catch {
-            fputs("HAL Play: \(error.localizedDescription)\n", stderr)
+            fputs("HAL: \(error.localizedDescription)\n", stderr)
             if !CommandLine.arguments.contains("--self-check") {
-                let alert = NSAlert(); alert.messageText = "HAL Play couldn't open"; alert.informativeText = error.localizedDescription; alert.runModal()
+                let alert = NSAlert(); alert.messageText = "HAL couldn't open"; alert.informativeText = error.localizedDescription; alert.runModal()
             }
             exit(1)
         }

@@ -199,7 +199,7 @@ struct PlayWindow: View {
             HStack(spacing: 12) {
                 Text("H").font(.system(size: 25, weight: .black, design: .rounded)).foregroundColor(.white)
                     .frame(width: 42, height: 42).background(accent.gradient).clipShape(RoundedRectangle(cornerRadius: 12))
-                Text("HAL Play").font(.system(size: 25, weight: .bold)).tracking(-0.8)
+                Text("HAL").font(.system(size: 25, weight: .bold)).tracking(-0.8)
                 Spacer()
                 if controller.settings.uncapped { Text("Uncapped").foregroundColor(accent) }
                 Button { options.toggle() } label: {
@@ -211,7 +211,9 @@ struct PlayWindow: View {
             Card(title: controller.running && !controller.waiting ? "Next game" : practice ? "Practice" : watching ? "Watch bots" : "CPU match") {
                 HStack(spacing: 12) {
                     SelectRow(label: watching ? "Player 2" : "Bot character", value: $controller.settings.character, choices: controller.catalog.characters)
-                    SelectRow(label: "Stage", value: $controller.settings.stage, choices: controller.catalog.stages)
+                    if !practice {
+                        SelectRow(label: "Stage", value: $controller.settings.stage, choices: controller.catalog.stages)
+                    }
                 }
                 if practice {
                     HStack {

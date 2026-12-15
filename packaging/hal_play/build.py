@@ -16,8 +16,8 @@ def main() -> None:
         cwd=root,
         check=True,
     )
-    app = root / "dist/HAL Play.app"
-    native = app / "Contents/MacOS/HAL Play"
+    app = root / "dist/HAL.app"
+    native = app / "Contents/MacOS/HAL"
     sources = sorted((root / "packaging/hal_play/native").glob("*.swift"))
     subprocess.run(
         [
@@ -54,9 +54,11 @@ def main() -> None:
     plist_path = app / "Contents/Info.plist"
     with plist_path.open("rb") as source:
         info = plistlib.load(source)
-    info["CFBundleExecutable"] = "HAL Play"
+    info["CFBundleExecutable"] = "HAL"
+    info["CFBundleName"] = "HAL"
+    info["CFBundleDisplayName"] = "HAL"
     info["CFBundleIconFile"] = "HALPlay.icns"
-    info["NSHumanReadableCopyright"] = "HAL Play, Mac test build"
+    info["NSHumanReadableCopyright"] = "HAL, Mac test build"
     with plist_path.open("wb") as target:
         plistlib.dump(info, target)
     # PyInstaller signs its entry executable with the bundle Info.plist hash.

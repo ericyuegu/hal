@@ -167,37 +167,34 @@ def run_match(
     timing_variance = 100 if sys.platform == "darwin" else None
     initial_conditioning = Conditioning(settings.lambda_value, settings.percentile)
     live = LiveConditioning(control_path, initial_conditioning)
-    (output / "run.json").write_text(
-        json.dumps(
-            {
-                "format": "hal.play.run.v2",
-                "source_revision": revision,
-                "started_at_unix": time.time(),
-                "model_kind": kind,
-                "actor_sha256": checkpoint.checkpoint_sha256,
-                "policy_sha256": checkpoint.policy_sha256,
-                "provenance": checkpoint.provenance,
-                "settings": asdict(settings),
-                "seed": seed,
-                "backend": runtime,
-                "graphics_backend": graphics_backend,
-                "delay": delay,
-                "replan": replan,
-                "player_ids": dict(zip(ports, player_ids, strict=True)),
-                "decoder_precision": precision,
-                "conditioning_history": "conditioning-history.jsonl",
-                "environment": {
-                    "python": sys.version.split()[0],
-                    "torch": torch.__version__,
-                    "numpy": np.__version__,
-                    "platform": sys.platform,
-                    "machine": platform.machine(),
-                },
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    recorded_settings = asdict(settings)
+    run_path = output / "run.json"
+    run = {
+        "format": "hal.play.run.v2",
+        "source_revision": revision,
+        "started_at_unix": time.time(),
+        "model_kind": kind,
+        "actor_sha256": checkpoint.checkpoint_sha256,
+        "policy_sha256": checkpoint.policy_sha256,
+        "provenance": checkpoint.provenance,
+        "settings": recorded_settings,
+        "seed": seed,
+        "backend": runtime,
+        "graphics_backend": graphics_backend,
+        "delay": delay,
+        "replan": replan,
+        "player_ids": dict(zip(ports, player_ids, strict=True)),
+        "decoder_precision": precision,
+        "conditioning_history": "conditioning-history.jsonl",
+        "environment": {
+            "python": sys.version.split()[0],
+            "torch": torch.__version__,
+            "numpy": np.__version__,
+            "platform": sys.platform,
+            "machine": platform.machine(),
+        },
+    }
+    run_path.write_text(json.dumps(run, indent=2) + "\n")
     frames, policy_seconds, step_seconds = 0, 0.0, 0.0
     frame_seconds: list[float] = []
     with torch.inference_mode(), ExitStack() as cleanup:
@@ -229,6 +226,9 @@ def run_match(
             cleanup.callback(session.__exit__, None, None, None)
             session.__enter__()
         frame = session.resume_match(matchup) if resume else session.start_match(matchup)
+        if settings.mode == "play":
+            recorded_settings["stage"] = melee.Stage(frame["stage"]).name
+            run_path.write_text(json.dumps(run, indent=2) + "\n")
         characters = {port: int(frame["ports"][port]["leader"]["post"]["character"]) for port in (1, 2)}
         losses = {1: settings.player1_sd_stocks, 2: settings.player2_sd_stocks}
         handicap = StockHandicap(
@@ -336,7 +336,7 @@ def run_match(
             {
                 **asdict(metrics),
                 "seed": seed,
-                "settings": asdict(settings),
+                "settings": recorded_settings,
                 "delay": delay,
                 "replan": replan,
                 "lambda": initial_conditioning.lambda_value,

@@ -29,7 +29,7 @@ def bundled_manifest(model: Model = "o65") -> Path:
         raise ValueError("unsupported model selection")
     manifests = list((root / "checkpoint").glob("update-*.json"))
     if len(manifests) != 1:
-        raise ValueError("HAL Play needs a single bundled O65 checkpoint manifest")
+        raise ValueError("HAL needs a single bundled O65 checkpoint manifest")
     return manifests[0]
 
 
@@ -115,9 +115,9 @@ def main() -> None:
         )
         return
     if getattr(sys, "frozen", False):
-        frontend = Path(sys.executable).with_name("HAL Play")
+        frontend = Path(sys.executable).with_name("HAL")
         os.execv(frontend, [str(frontend), *sys.argv[1:]])
-    raise SystemExit("Open HAL Play.app to use the native window, or run scripts/play_o65.py for the CLI.")
+    raise SystemExit("Open HAL.app to use the native window, or run scripts/play_o65.py for the CLI.")
 
 
 if __name__ == "__main__":

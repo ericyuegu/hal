@@ -60,7 +60,7 @@ struct Catalog: Codable {
 }
 enum SettingsError: LocalizedError {
     case invalid
-    var errorDescription: String? { "HAL Play settings or bundled models are invalid." }
+    var errorDescription: String? { "HAL settings or bundled models are invalid." }
 }
 struct PlaySettings: Codable, Equatable {
     var version = 6
@@ -336,7 +336,7 @@ final class MatchController: ObservableObject {
                 if status == "Watching bots" || status == "Match in progress" { return }
                 let replays = (try? FileManager.default.contentsOfDirectory(atPath: output.appendingPathComponent("replays").path)) ?? []
                 if replays.contains(where: { $0.hasSuffix(".slp") }) { updateStatus(settings.mode == "watch" ? "Watching bots" : "Match in progress") }
-                else if dolphinPID() != nil { updateStatus(settings.mode == "play" ? "Choose your character, then press Start" : "Starting Dolphin...") }
+                else if dolphinPID() != nil { updateStatus(settings.mode == "play" ? "Press Start, then choose a stage in Dolphin" : "Starting Dolphin...") }
             }
             return
         }

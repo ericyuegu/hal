@@ -868,7 +868,10 @@ class Session:
             if gamestate.menu_state in LIVE_MENU_STATES:
                 self._validate_live_characters(gamestate)
                 return self._canonical(gamestate)
-            if self.wait_for_player_start and gamestate.menu_state == melee.Menu.CHARACTER_SELECT:
+            if self.wait_for_player_start and gamestate.menu_state in (
+                melee.Menu.CHARACTER_SELECT,
+                melee.Menu.STAGE_SELECT,
+            ):
                 deadline = time.monotonic() + self.start_timeout_seconds
             if gamestate.menu_state == melee.Menu.STAGE_SELECT and self._matchup is not None:
                 autostart_port = self._autostart_port()
@@ -1012,10 +1015,10 @@ class Session:
                 autostart=player.port == autostart_port
                 and cpu_ready
                 and partners_ready
-                and not (in_css and self.wait_for_player_start),
+                and not self.wait_for_player_start,
                 frozen_stadium=self.frozen_stadium,
             )
-        if in_sss:
+        if in_sss and not self.wait_for_player_start:
             helper = self._menu_helpers[autostart_port]
             controller = self._controllers[autostart_port]
             autostart_player = next(p for p in self._matchup.players if p.port == autostart_port)

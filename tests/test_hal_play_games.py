@@ -206,11 +206,11 @@ def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkey
     monkeypatch.setattr(runner, "source_revision", lambda: "test")
     session = Mock()
     post = {"character": 1, "stock": 4, "airborne": False}
-    frame = {"ports": {port: {"leader": {"post": post}} for port in (1, 2)}}
+    frame = {"stage": melee.Stage.DREAMLAND.value, "ports": {port: {"leader": {"post": post}} for port in (1, 2)}}
     session.start_match.return_value = frame
     session.step.side_effect = [(frame, True), SessionCanceled("stop")]
     result = runner.run_match(
-        Settings(iso=str(iso), mode="cpu", player2_sd_stocks=1),
+        Settings(iso=str(iso), mode="play", player2_sd_stocks=1),
         tmp_path / "manifest.json",
         tmp_path,
         lambda: session.step.call_count == 2,
@@ -219,13 +219,13 @@ def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkey
         session=session,
     )
     assert result.frames == 1
+    for file in ("run.json", "metrics.json"):
+        assert json.loads((tmp_path / file).read_text())["settings"]["stage"] == "DREAMLAND"
     assert json.loads((tmp_path / "metrics.json").read_text())["frames"] == 1
 
 
 @pytest.mark.parametrize("mode", ["play", "cpu", "watch"])
-def test_practice_waits_for_start_then_selects_stage(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
+def test_practice_leaves_start_and_stage_to_player(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     monkeypatch.setattr(play_runner, "resolve_slippi", lambda path: path)
     monkeypatch.setattr(play_runner, "local_dolphin_version", lambda _: None)
     settings = Settings(mode=mode, iso=str(tmp_path), character="FALCO")
@@ -258,4 +258,12 @@ def test_practice_waits_for_start_then_selects_stage(
         assert selection["autostart"] is False
         state.menu_state = melee.Menu.STAGE_SELECT
         session._drive_menus(state)
-        assert helper.menu_helper_simple.call_args.kwargs["autostart"] is True
+        assert helper.menu_helper_simple.call_args.kwargs["autostart"] is False
+        session._menu_helpers[2] = melee.MenuHelper()
+        state.players[2].cursor.x = 1.0
+        state.players[2].cursor.y = -9.0
+        for frame in range(180):
+            state.frame = frame
+            session._drive_menus(state)
+        controller.press_button.assert_not_called()
+        controller.tilt_analog.assert_not_called()

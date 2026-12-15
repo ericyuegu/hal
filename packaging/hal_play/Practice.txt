@@ -1,19 +1,19 @@
-HAL Play for Apple silicon
+HAL for Apple silicon
 macOS 14 or later, Rosetta, a GameCube adapter and your own NTSC Melee 1.02 disc image
 
 1. Unzip the folder. Move the whole folder to Applications. Keep both apps together.
-2. Open Slippi Local once, install Rosetta if prompted, then quit Slippi. Open HAL Play.
+2. Open Slippi Local once, install Rosetta if prompted, then quit Slippi. Open HAL.
    Both apps are ad hoc signed test builds. If macOS blocks an unrecognized developer,
    first verify the download with the sender. For a trusted copy, use System Settings >
    Privacy & Security > Open Anyway after trying to open each app.
    https://support.apple.com/en-us/102445
 3. Under Game files, choose Slippi Local.app if needed. You can also use the official
    Slippi Dolphin 3.6.4 Mac app. Choose your Melee ISO, CISO or GCM. HAL saves both paths.
-4. Connect your controller to adapter port 1. Pick a bot character and stage.
+4. Connect your controller to adapter port 1. Pick the bot character.
    Click Start practice. In Dolphin, choose your character, wait for the bot to
-   select its fighter, then press Start on your controller. HAL selects the stage.
+   select its fighter, then press Start on your controller. Choose your stage in Dolphin.
 5. After each game, HAL returns to character select. Press Start when ready.
-   To change the bot or stage, set up the next game in HAL during play or turn
+   To change the bot, set up the next game in HAL during play or turn
    off Return to character select and click Character select between games.
    End session closes Dolphin.
 
