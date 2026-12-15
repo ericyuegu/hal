@@ -11,7 +11,7 @@ from hal.play.identity import validate_identity_selection
 
 O59_TIMINGS = {"2/1": (2, 1), "2/2": (2, 2), "3/3": (3, 3), "4/2": (4, 2), "6/3": (6, 3), "8/4": (8, 4)}
 Mode = Literal["play", "watch", "cpu"]
-Model = Literal["o65", "pi_ref", "o59"]
+Model = Literal["o65", "pi_ref", "o59", "u3584"]
 CHARACTERS = (
     "FOX",
     "FALCO",
@@ -63,6 +63,8 @@ class Settings:
 
     @property
     def timing(self) -> tuple[int, int]:
+        if self.model == "u3584":
+            return (18, 4)
         if self.model != "o59":
             return (8, 4)
         return O59_TIMINGS[self.o59_timing]
@@ -77,7 +79,7 @@ class Settings:
             raise ValueError("starting stock losses must be integers in [0, 4]")
         if self.o59_timing not in O59_TIMINGS:
             raise ValueError("unsupported 059 timing")
-        if self.model not in ("o65", "pi_ref", "o59"):
+        if self.model not in ("o65", "pi_ref", "o59", "u3584"):
             raise ValueError("unsupported model selection")
         if not isinstance(self.slippi, str) or not isinstance(self.iso, str):
             raise ValueError("Slippi and ISO paths must be strings")

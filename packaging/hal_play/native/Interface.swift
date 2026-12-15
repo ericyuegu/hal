@@ -171,12 +171,17 @@ struct PlayWindow: View {
                 }
                 SelectRow(label: watching ? "Player 2 identity" : "Bot identity", value: $controller.settings.player2_identity, choices: controller.selectedPolicy.identities)
                 Group {
-                    HStack {
-                        Text("Return percentile")
-                        Spacer()
-                        PercentileField(value: $controller.settings.percentile)
+                    if controller.settings.model == "u3584" {
+                        Text("18-frame delay · Plans every 4 frames · Fixed conditioning")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Text("Return percentile")
+                            Spacer()
+                            PercentileField(value: $controller.settings.percentile)
+                        }
+                        Slider(value: $controller.settings.percentile, in: 0.1...0.999, step: 0.001)
                     }
-                    Slider(value: $controller.settings.percentile, in: 0.1...0.999, step: 0.001)
                     if controller.settings.model == "o65" {
                         Text("Lambda  " + String(format: "%.3g", controller.settings.lambda_value))
                         Slider(value: Binding(get: { log10(controller.settings.lambda_value) },

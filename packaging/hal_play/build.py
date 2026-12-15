@@ -21,7 +21,21 @@ def disk_image(app: Path) -> None:
         subprocess.run(["ditto", app, folder / app.name], check=True)
         (folder / "Applications").symlink_to("/Applications")
         subprocess.run(
-            ["hdiutil", "create", "-volname", "HAL", "-fs", "HFS+", "-srcfolder", folder, "-format", "UDZO", image],
+            [
+                "hdiutil",
+                "create",
+                "-volname",
+                "HAL",
+                "-fs",
+                "HFS+",
+                "-srcfolder",
+                folder,
+                "-format",
+                "UDZO",
+                "-imagekey",
+                "zlib-level=9",
+                image,
+            ],
             check=True,
         )
     subprocess.run(["hdiutil", "verify", image], check=True)

@@ -12,7 +12,9 @@ During play, adjust the return percentile from 0.1 to 0.999 or lambda from 0.01 
 
 ## Models and runtime
 
-The Mac build includes 059 update 131072, O65 and pi_ref. With 059, HAL runs the transformer on Metal using MLX in FP32. At the default 3/3 timing, it delays actions by three frames and replans every three frames. O65 and pi_ref use PyTorch MPS at 8/4. The worker prepares observations on the CPU while Dolphin advances using queued actions.
+For the ledge penalty policy, open the sliders button and select **Model → O65 193M · U3584**. Keep the bot identity masked to match evaluation. The app uses an 18-frame delay and commits four actions per plan. Lambda stays at 0.1 and percentile at 0.5. Changing models preserves the other models’ controls. This experimental policy can still stall at the ledge.
+
+The Mac build also includes 059 update 131072, O65 and pi_ref. With 059, HAL runs the transformer on Metal using MLX in FP32. At the default 3/3 timing, it delays actions by three frames and replans every three frames. O65 and pi_ref use PyTorch MPS at 8/4. The worker prepares observations on the CPU while Dolphin advances using queued actions.
 
 For performance tests, enable Uncapped speed. HAL uses native resolution and mutes audio in a temporary profile. Measure emulator throughput from metrics.json. Use normal speed for practice.
 
@@ -22,7 +24,9 @@ Slippi runs with OpenGL because the tested Vulkan backend reported command-buffe
 
 Use Python 3.14.6, the locked dependencies, PyInstaller requirements under `packaging/hal_play`, the macOS command line developer tools.
 
-Download O65 with `uv run python scripts/download_o65_play.py outputs/hal-play/checkpoints`, stage the verified pair with `uv run python scripts/stage_o65_play.py MANIFEST hal/play/checkpoint`. The downloader refreshes the published update listing, checks for manifest rotation, validates the pair.
+For U3584, stage the sync15-ledge3584 evaluation actor in `hal/play/u3584/actor.pt`. Its SHA-256 must be `6dd71e3aab3266bdccd1a32397a1ac9b164b2e997197432f0783c9514e765e09`. The loader checks both the file hash and the policy hash. This is the penalty arm from training revision `39188aba519e061ae7b190204b8b2aef20e13db0`. The unpenalized arm at the same update has different weights.
+
+For the earlier O65 model, download O65 with `uv run python scripts/download_o65_play.py outputs/hal-play/checkpoints`, stage the verified pair with `uv run python scripts/stage_o65_play.py MANIFEST hal/play/checkpoint`. The downloader refreshes the published update listing, checks for manifest rotation, validates the pair.
 
 Retrieve the recorded pretrained checkpoint and statistics from `experiments/o65/pilot-inputs.json`. Run `uv run python scripts/stage_play_reference.py CHECKPOINT STATS hal/play/reference` from the project root. For 059, use `hal.play.o59_checkpoint.export_o59` with the original checkpoint, prepared profile input, evidence JSON and destination `hal/play/o59`. Build from the checkout root with `PYTHONPATH=. uv run --with-requirements packaging/hal_play/requirements.txt python packaging/hal_play/build.py --assets ASSETS`. Check the signed app with `"dist/HAL.app/Contents/MacOS/HAL" --self-check "$PWD/build/native.json"`.
 

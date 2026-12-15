@@ -12,7 +12,11 @@ from hal.eval.self_play_checkpoint import EvaluationCheckpoint
 from hal.eval.self_play_checkpoint import evaluation_actor_path
 from hal.eval.self_play_checkpoint import load_evaluation_checkpoint
 from hal.eval.self_play_checkpoint import read_training_manifest
+from hal.eval.self_play_checkpoint import sha256
 from hal.play.settings import Model
+
+U3584_ACTOR = "6dd71e3aab3266bdccd1a32397a1ac9b164b2e997197432f0783c9514e765e09"
+U3584_POLICY = "926413a6480c233d410272e1c4436161ebb99cba617913f72f2da142cffba712"
 
 SOURCE_SHA = "7965557b273b255e5fe07b6ec889ec36d8132782"
 VOLUME = "hal-o65-profile"
@@ -20,6 +24,8 @@ DIRECTORY = "o65-fixed-resume/pilot/train/checkpoints"
 
 
 def checkpoint_kind(manifest: Path) -> Model:
+    if manifest.name == "actor.pt":
+        return "u3584"
     metadata = json.loads(manifest.read_text())
     if isinstance(metadata, dict) and metadata.get("format") == "hal.play.o59.v1":
         return "o59"
@@ -30,6 +36,13 @@ def checkpoint_kind(manifest: Path) -> Model:
 
 
 def verified_checkpoint(manifest: Path) -> EvaluationCheckpoint:
+    if manifest.name == "actor.pt":
+        if sha256(manifest) != U3584_ACTOR:
+            raise ValueError("unexpected U3584 actor")
+        checkpoint = load_evaluation_checkpoint(manifest, device=torch.device("cpu"))
+        if checkpoint.policy_sha256 != U3584_POLICY or checkpoint.provenance["update"] != 3584:
+            raise ValueError("U3584 policy differs from the evaluated actor")
+        return checkpoint
     metadata = json.loads(manifest.read_text())
     if isinstance(metadata, dict) and metadata.get("format") == "hal.play.reference.v1":
         from hal.play.reference import load_reference

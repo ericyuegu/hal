@@ -165,9 +165,13 @@ def run_match(
     if session is None:
         session = create_session(settings, output, canceled, on_dolphin_started, graphics_backend)
     timing_variance = 100 if sys.platform == "darwin" else None
-    initial_conditioning = Conditioning(settings.lambda_value, settings.percentile)
-    live = LiveConditioning(control_path, initial_conditioning)
-    recorded_settings = asdict(settings)
+    # U3584 used fixed inputs throughout training and evaluation. Keep the
+    # saved slider values for the other models and record only applied values.
+    initial_conditioning = (
+        Conditioning(0.1, 0.5) if kind == "u3584" else Conditioning(settings.lambda_value, settings.percentile)
+    )
+    live = LiveConditioning(None if kind == "u3584" else control_path, initial_conditioning)
+    recorded_settings = asdict(settings) | asdict(initial_conditioning)
     run_path = output / "run.json"
     run = {
         "format": "hal.play.run.v2",
@@ -214,7 +218,7 @@ def run_match(
                 if o59_session is not None:
                     o59_session.policy = policy
             else:
-                policy = LocalPolicy(checkpoint, ports, seed=seed, backend=backend, player_ids=player_ids)
+                policy = LocalPolicy(checkpoint, ports, seed=seed, backend=backend, player_ids=player_ids, delay=delay)
             if o59_session is None:
                 cleanup.callback(policy.close)
             policy.set_conditioning(initial_conditioning)

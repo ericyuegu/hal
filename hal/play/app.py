@@ -18,6 +18,8 @@ from hal.play.settings import load_settings
 
 def bundled_manifest(model: Model = "o65") -> Path:
     root = Path(__file__).resolve().parent
+    if model == "u3584":
+        return root / "u3584/actor.pt"
     if model == "o59":
         return root / "o59/o59.json"
     if model == "pi_ref":
@@ -90,7 +92,7 @@ def main() -> None:
         from hal.play.checkpoint import verified_checkpoint
 
         model = sys.argv[2] if len(sys.argv) == 4 else "o65"
-        if model not in ("o65", "pi_ref", "o59"):
+        if model not in ("o65", "pi_ref", "o59", "u3584"):
             raise ValueError("unsupported model selection")
         from hal.play.o59_checkpoint import O59Checkpoint
         from hal.play.o59_checkpoint import load_o59

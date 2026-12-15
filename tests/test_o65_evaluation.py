@@ -46,7 +46,7 @@ from hal.sim.trajectory import Trajectory
 from hal.wire import ACTION_DIM
 
 
-def small_model(precision: DecoderPrecision = "fp32") -> SelfPlayTransformer:
+def small_model(precision: DecoderPrecision = "fp32", *, max_delay: int = 10) -> SelfPlayTransformer:
     vocabulary = PlayerVocabulary(())
     cfg = ActionSequenceConfig(
         d_model=16,
@@ -62,11 +62,13 @@ def small_model(precision: DecoderPrecision = "fp32") -> SelfPlayTransformer:
         player_vocab_size=vocabulary.size,
         player_vocab_sha256=vocabulary.sha256,
     )
+    if max_delay > 10:
+        cfg = replace(cfg, head_offsets=tuple(range(1, cfg.sample_chunk_length + 1)))
     return SelfPlayTransformer(
         cfg,
-        ConditioningRanges((math.log(0.01), math.log(100)), (8, 10), (2, 4)),
+        ConditioningRanges((math.log(0.01), math.log(100)), (8, max_delay), (2, 4)),
         vocabulary,
-        max_opponent_queue=14,
+        max_opponent_queue=max_delay + 4,
         critic_hidden_dim=8,
         decoder_precision=precision,
     ).eval()

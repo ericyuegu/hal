@@ -78,13 +78,13 @@ class LocalDecoder(nn.Module):
     delay: Tensor
     replan: Tensor
 
-    def __init__(self, source: SelfPlayTransformer, batch: int) -> None:
+    def __init__(self, source: SelfPlayTransformer, batch: int, delay: int = 8) -> None:
         super().__init__()
         self.model = copy.deepcopy(source)
         self.model.temporal.return_conditioner = DynamicConditioner(self.model.temporal.return_conditioner)
-        self.register_buffer("delay", torch.full((batch,), 8, dtype=torch.long))
+        self.register_buffer("delay", torch.full((batch,), delay, dtype=torch.long))
         self.register_buffer("replan", torch.full((batch,), 4, dtype=torch.long))
-        self.decoder = DecisionDecoder(self.model, ((8, 4),), compiled=False)
+        self.decoder = DecisionDecoder(self.model, ((delay, 4),), compiled=False)
 
     def forward(
         self,
@@ -140,6 +140,7 @@ class LocalPolicy:
         seed: int,
         backend: Backend,
         player_ids: tuple[int, ...] | None = None,
+        delay: int = 8,
     ) -> None:
         if torch.__version__.split("+", 1)[0] != "2.11.0":
             raise RuntimeError("local graph execution requires tested PyTorch 2.11.0")
@@ -167,12 +168,12 @@ class LocalPolicy:
             validate_player_ids(player_ids, ports, self.model.cfg.player_vocab_size), dtype=torch.long
         )
         self.lengths = torch.ones(self.batch, dtype=torch.long)
-        self.delay = torch.full((self.batch,), 8, dtype=torch.long)
+        self.delay = delay
         self.replan = torch.full((self.batch,), 4, dtype=torch.long)
         self.log_lambda = torch.zeros(self.batch)
         self.percentile = torch.full((self.batch,), 0.95)
         self.conditioning = Conditioning()
-        decoder = LocalDecoder(self.model, self.batch).eval()
+        decoder = LocalDecoder(self.model, self.batch, delay).eval()
         sample_cache = KVCache(self.model, 4, torch.device("cpu"), batch_size=self.batch)
         sample_positions = sample_cache.positions.clone()
         sample_positions[:, 0] = 0
@@ -182,7 +183,7 @@ class LocalPolicy:
                 (
                     torch.zeros(self.batch, 1, self.model.cfg.d_model),
                     torch.zeros(self.batch, 4, dtype=torch.long),
-                    torch.zeros(self.batch, 8, 4, dtype=torch.long),
+                    torch.zeros(self.batch, self.delay, 4, dtype=torch.long),
                     torch.full((4, 4, self.batch), 0.5),
                     sample_cache.history,
                     sample_positions,
@@ -203,7 +204,7 @@ class LocalPolicy:
         )
         self.integer_names = tuple(OBSERVATION_FIELDS[i] for i in self.integer_at)
         self.float_names = tuple(OBSERVATION_FIELDS[i] for i in self.float_at)
-        self.queue = np.zeros((self.batch, 16, ACTION_DIM), dtype=np.float32)
+        self.queue = np.zeros((self.batch, self.delay + 4, ACTION_DIM), dtype=np.float32)
         self.frame = 0
         self.last_frame: int | None = None
         self.pending: Future[np.ndarray] | None = None
@@ -252,7 +253,7 @@ class LocalPolicy:
                 self._decode(
                     hidden[: self.batch].cpu(),
                     torch.zeros(self.batch, 4, dtype=torch.long),
-                    torch.zeros(self.batch, 8, 4, dtype=torch.long),
+                    torch.zeros(self.batch, self.delay, 4, dtype=torch.long),
                     KVMemory(
                         memory.kv[:, : self.batch].cpu(),
                         memory.positions[: self.batch].cpu(),
@@ -278,11 +279,11 @@ class LocalPolicy:
             return
         planned = self.pending.result()
         for offset in range(4):
-            self.queue[:, (self.pending_start + offset) % 16] = planned[:, offset]
+            self.queue[:, (self.pending_start + offset) % self.queue.shape[1]] = planned[:, offset]
         self.pending = None
 
     def due_actions(self) -> Mapping[Slot, np.ndarray]:
-        due = self.queue[:, self.frame % 16].copy()
+        due = self.queue[:, self.frame % self.queue.shape[1]].copy()
         return {Slot(0, port): due[index : index + 1] for index, port in enumerate(self.ports)}
 
     @torch.inference_mode()
@@ -358,7 +359,7 @@ class LocalPolicy:
             device_tokens, self.cache.layers, self.cache.history, self.cache.positions, self.cache.next_position
         )[: self.batch]
         if self.frame % 4 == 0:
-            prefix = self.queue[:, (self.frame + np.arange(8)) % 16]
+            prefix = self.queue[:, (self.frame + np.arange(self.delay)) % self.queue.shape[1]]
             memory = self.cache.memory()
             cpu_memory = KVMemory(
                 memory.kv[:, : self.batch].cpu().clone(),
@@ -369,7 +370,7 @@ class LocalPolicy:
             uniforms = np.concatenate(
                 [evaluation_uniforms(self.seed, port - 1, self.frame, 4) for port in self.ports], axis=2
             )
-            self.pending_start = self.frame + 8
+            self.pending_start = self.frame + self.delay
             self.pending = self.executor.submit(
                 self._decode,
                 hidden.cpu().clone(),
@@ -380,7 +381,7 @@ class LocalPolicy:
                 self.log_lambda.clone(),
                 self.percentile.clone(),
             )
-        due = self.queue[:, self.frame % 16].copy()
-        self.queue[:, self.frame % 16] = 0
+        due = self.queue[:, self.frame % self.queue.shape[1]].copy()
+        self.queue[:, self.frame % self.queue.shape[1]] = 0
         self.frame += 1
         return {Slot(0, port): due[index : index + 1] for index, port in enumerate(self.ports)}

@@ -58,7 +58,8 @@ struct Catalog: Codable {
     static func load(_ root: URL) throws -> Catalog {
         let data = try Data(contentsOf: root.appendingPathComponent("models.json"))
         let catalog = try JSONDecoder().decode(Catalog.self, from: data)
-        guard catalog.version == 2, Set(catalog.models.map(\.id)) == ["o65", "pi_ref", "o59"],
+        guard catalog.version == 3, catalog.models.count == 4,
+              Set(catalog.models.map(\.id)) == ["o65", "pi_ref", "o59", "u3584"],
               !catalog.characters.isEmpty, !catalog.stages.isEmpty,
               catalog.models.allSatisfy({ !$0.manifest.hasPrefix("/") && !$0.manifest.split(separator: "/").contains("..") &&
                   $0.identities.first?.id == "masked" && Set($0.identities.map(\.id)).count == $0.identities.count &&

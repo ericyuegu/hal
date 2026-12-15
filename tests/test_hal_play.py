@@ -281,8 +281,9 @@ def test_local_batch_pipeline_preserves_actions_across_handoffs_and_resets(ports
         policy.close()
 
 
+@pytest.mark.parametrize("delay", [8, 18])
 @pytest.mark.parametrize("backend", ["cpu", "mps"])
-def test_due_actions_can_be_submitted_before_inference(backend: str) -> None:
+def test_due_actions_can_be_submitted_before_inference(backend: str, delay: int) -> None:
     import torch
 
     from hal.eval.self_play_checkpoint import EvaluationCheckpoint
@@ -292,16 +293,18 @@ def test_due_actions_can_be_submitted_before_inference(backend: str) -> None:
         pytest.skip("MPS requires an Apple Silicon Mac")
     torch.set_num_threads(1)
     torch.manual_seed(19)
-    model = small_model("bf16").requires_grad_(False)
+    model = small_model("bf16", max_delay=21).requires_grad_(False)
     statistics = stats()
     control = SelfPlayPolicy(
         {
-            port: SelfPlayPlayer(model, statistics, PlayerCondition(), port=port, seed=17, logical_player=port - 1)
+            port: SelfPlayPlayer(
+                model, statistics, PlayerCondition(delay=delay), port=port, seed=17, logical_player=port - 1
+            )
             for port in (1, 2)
         }
     )
     policy = LocalPolicy(
-        EvaluationCheckpoint(model, statistics, "a" * 64, "b" * 64, {}), (1, 2), seed=17, backend=backend
+        EvaluationCheckpoint(model, statistics, "a" * 64, "b" * 64, {}), (1, 2), seed=17, backend=backend, delay=delay
     )  # type: ignore[arg-type]
     try:
         for at in range(264):
@@ -372,3 +375,45 @@ def test_local_game_speed_preserves_gecko_codes(tmp_path: Path) -> None:
     assert game.read_text() == codes + "\n[Core]\nEmulationSpeed = 0.0\n"
     with pytest.raises(ValueError, match="Core section"):
         session_module.set_unlimited_game_speed(game)
+
+
+def test_u3584_selection_and_actor_pin(tmp_path: Path) -> None:
+    from hal.play.app import bundled_manifest
+    from hal.play.checkpoint import checkpoint_kind
+
+    path = tmp_path / "settings.json"
+    save_settings(path, Settings(model="u3584", o59_timing="2/1"))
+    assert load_settings(path).timing == (18, 4)
+    actor = bundled_manifest("u3584")
+    assert actor.parts[-2:] == ("u3584", "actor.pt")
+    assert checkpoint_kind(actor) == "u3584"
+    other = tmp_path / actor.name
+    other.write_bytes(b"different U3584 branch")
+    with pytest.raises(ValueError, match="unexpected U3584 actor"):
+        verified_checkpoint(other)
+
+
+def test_v4_depth_zero_scalar_actor_preserves_the_policy(tmp_path: Path) -> None:
+    import torch
+
+    from hal.eval.self_play_checkpoint import load_evaluation_checkpoint
+
+    manifest = published(tmp_path)
+    source = verified_checkpoint(manifest)
+    actor = next(tmp_path.glob("*.actor.pt"))
+    data = torch.load(actor, weights_only=True)
+    data.update(format="hal.o65.evaluation.v4", critic_kind="residual_scalar", critic_depth=0)
+    data["model"] = {k.replace("critic_residual.", "critic."): v for k, v in data["model"].items()}
+    target = tmp_path / "v4.pt"
+    torch.save(data, target)
+    loaded = load_evaluation_checkpoint(target, device=torch.device("cpu"))
+    assert loaded.policy_sha256 == source.policy_sha256
+    torch.testing.assert_close(loaded.model.state_dict(), source.model.state_dict(), rtol=0, atol=0)
+    for key, value in (("critic_kind", "hl_gauss"), ("critic_depth", 1), ("critic_depth", False)):
+        torch.save(data | {key: value}, target)
+        with pytest.raises(ValueError, match="unsupported v4 critic"):
+            load_evaluation_checkpoint(target, device=torch.device("cpu"))
+    data["model"]["critic_residual.residual.down.bias"] = data["model"]["critic.residual.down.bias"]
+    torch.save(data, target)
+    with pytest.raises(ValueError, match="invalid v4 critic"):
+        load_evaluation_checkpoint(target, device=torch.device("cpu"))

@@ -61,7 +61,7 @@ def write_catalog(root: Path) -> Path:
 
     o59 = load_o59(root / "o59/o59.json")
     catalog = Catalog(
-        2,
+        3,
         (
             ModelOption(
                 "o59",
@@ -83,6 +83,15 @@ def write_catalog(root: Path) -> Path:
                 f"Self-play, update {metadata['update']:,}",
                 f"checkpoint/{trained.name}",
                 tuple(Choice(*choice) for choice in identity_choices(trained_checkpoint.model)),
+            ),
+            ModelOption(
+                "u3584",
+                "O65 193M · U3584",
+                "Self-play with ledge penalty · 18 / 4 frames",
+                "u3584/actor.pt",
+                tuple(
+                    Choice(*choice) for choice in identity_choices(verified_checkpoint(root / "u3584/actor.pt").model)
+                ),
             ),
         ),
         tuple(Choice(name, _NAMES.get(name, name.replace("_", " ").title())) for name in CHARACTERS),

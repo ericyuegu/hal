@@ -293,21 +293,36 @@ def load_evaluation_checkpoint(
         }
         queue, critic = 14, 128
     else:
-        if (
-            set(raw)
-            != {
-                "format",
-                "architecture",
-                "ranges",
-                "decoder_precision",
-                "max_opponent_queue",
-                "critic_hidden_dim",
-                "model",
-                "statistics",
-                "provenance",
+        # V4 names the critic architecture. Only its depth-zero scalar head
+        # has the same tensors and semantics as the v3 model in this build.
+        version = raw.get("format")
+        if version == "hal.o65.evaluation.v4":
+            if (
+                raw.pop("critic_kind", None) != "residual_scalar"
+                or type(raw.get("critic_depth")) is not int
+                or raw.pop("critic_depth") != 0
+            ):
+                raise ValueError("unsupported v4 critic architecture")
+            tensors = raw.get("model")
+            if not isinstance(tensors, dict) or any(name.startswith("critic_residual.") for name in tensors):
+                raise ValueError("invalid v4 critic tensor names")
+            raw["model"] = {
+                "critic_residual." + name.removeprefix("critic.") if name.startswith("critic.") else name: value
+                for name, value in tensors.items()
             }
-            or raw["format"] != EVALUATION_FORMAT
-        ):
+        elif version != EVALUATION_FORMAT:
+            raise ValueError("unsupported checkpoint format")
+        if set(raw) != {
+            "format",
+            "architecture",
+            "ranges",
+            "decoder_precision",
+            "max_opponent_queue",
+            "critic_hidden_dim",
+            "model",
+            "statistics",
+            "provenance",
+        }:
             raise ValueError("unsupported checkpoint; export an O65 evaluation snapshot at an update boundary")
         architecture = raw["architecture"]
         if not isinstance(architecture, dict) or set(architecture) != {
