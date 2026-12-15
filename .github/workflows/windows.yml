@@ -1,0 +1,47 @@
+name: Windows practice
+on:
+  push:
+    branches: [windows-practice]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: packaging/windows/requirements.txt
+      - run: python -m pip install -r packaging/windows/requirements.txt
+      - run: python -c "import torch, tkinter, win32file, hal.play.games; print(torch.__version__)"
+      - name: Stage the published model and official emulator
+        shell: python {0}
+        run: |
+          import hashlib, pathlib, subprocess, zipfile
+          def download(url, archive, digest):
+              subprocess.run(["curl","--retry","3","-fsSL",url,"-o",archive],check=True)
+              with open(archive,"rb") as f:
+                  assert hashlib.file_digest(f,"sha256").hexdigest()==digest
+              return zipfile.ZipFile(archive)
+          with download("https://github.com/ericyuegu/hal/releases/download/v1.5.0/HAL.zip","mac.zip","444d1e2d43b87d23348b29490910de5358e72648d3b42791cfa82349c1658db6") as z:
+              prefix="HAL/HAL.app/Contents/Resources/"
+              for name in z.namelist():
+                  if name.startswith(prefix+"hal/play/o59/") and not name.endswith("/"):
+                      p=pathlib.Path(name.removeprefix(prefix))
+                      p.parent.mkdir(exist_ok=True,parents=True)
+                      with z.open(name) as src,p.open("wb") as dest:
+                          import shutil
+                          shutil.copyfileobj(src,dest)
+              pathlib.Path("Notices.txt").write_bytes(z.read("HAL/Notices.txt"))
+          with download("https://github.com/project-slippi/Ishiiruka/releases/download/v3.6.4/FM-Slippi-3.6.4-Win.zip","slippi.zip","873ee4c5752c425b02e73e7f6a09b1478b10dce61258bcdf20e14bd69de89e2f") as z:
+              z.extractall("Slippi")
+      - name: Load production 059 on CPU
+        run: python -c "from hal.play.o59_checkpoint import load_o59;from pathlib import Path;print(load_o59(Path('hal/play/o59/o59.json')).checkpoint_sha256)"
