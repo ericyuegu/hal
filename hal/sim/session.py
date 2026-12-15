@@ -25,6 +25,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
 from typing import Self
@@ -35,12 +36,14 @@ from loguru import logger
 from melee.slippstream import EnetDisconnected
 from melee.slippstream import SlippstreamClient
 
-from hal.data.index import PlayerEntry
-from hal.data.index import ReplayIndexEntry
 from hal.data.slippi import slp_stage_to_libmelee
 from hal.data.slp_finalize import finalize_replay_dir
 from hal.sim.inputs import ControllerInputs
 from hal.sim.inputs import apply_inputs
+
+if TYPE_CHECKING:
+    from hal.data.index import PlayerEntry
+    from hal.data.index import ReplayIndexEntry
 
 DolphinGraphicsBackend = Literal["Vulkan", "OGL"]
 
