@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     # Draft assets require write access. Only the two gh steps get the token.
     permissions:
