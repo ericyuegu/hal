@@ -492,6 +492,7 @@ class NativeCli:
     device: str = "cuda"
     max_frame: int = 28800
     resume: Path | None = None
+    ledge_parent_sha: str | None = None
     training: TrainConfig = TrainConfig()
     verify_resume: bool = False
     verify_only: bool = False
@@ -528,6 +529,8 @@ class NativeCli:
                 raise ValueError("publication source must contain this run's train directory")
             if self.verify_only:
                 raise ValueError("verify-only does not publish checkpoints")
+        if self.ledge_parent_sha is not None and (self.resume is None or not self.training.ledge_penalty):
+            raise ValueError("a ledge branch requires a parent checkpoint and penalty")
         if self.verify_only and (not self.verify_resume or self.resume is None):
             raise ValueError("verify-only needs a resume checkpoint and verify-resume")
         available = os.sched_getaffinity(0) if hasattr(os, "sched_getaffinity") else set(range(os.cpu_count() or 1))
@@ -702,7 +705,7 @@ def _train_rank(config: NativeCli) -> None:
             if config.training.head_start_frames:
                 head_start = trainer.head_start()
         else:
-            restore_checkpoint(trainer, config.resume, provenance)
+            restore_checkpoint(trainer, config.resume, provenance, ledge_parent_sha=config.ledge_parent_sha)
             trainer.capture_startup()
         sync.verify_replicas(trainer.policy.model, trainer.update, trainer.actor_steps)
         engine.profile_update = config.profile_update
