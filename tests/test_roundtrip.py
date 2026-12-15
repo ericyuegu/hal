@@ -535,6 +535,7 @@ def test_stick_vocabulary_readback_matches_game_processing(tmp_path: Path) -> No
         slippi_port=51449,
         tmp_home_directory=False,
         replay_dir=str(tmp_path),
+        blocking_input=True,
     ) as session:
         frame = session.start_match(matchup)
         for _ in range(200):
