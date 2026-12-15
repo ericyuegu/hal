@@ -89,6 +89,7 @@ def create_session(
     # Slippi 3.6.4 resets its limiter after falling 8 ms behind. Allow recovery
     # from local controller and graphics stalls before discarding elapsed time.
     timing_variance = 100 if sys.platform == "darwin" else None
+    # A running Slippi Launcher game can already be listening on UDP 51441.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("", 0))
         slippi_port = probe.getsockname()[1]

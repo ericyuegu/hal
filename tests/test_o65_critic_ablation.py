@@ -271,11 +271,23 @@ def test_replay_keeps_decoder_state_detached(kind: CriticKind, depth: int) -> No
     assert not output.features.decoder_WKt.requires_grad
 
 
-def test_v3_evaluation_checkpoint_keeps_its_policy_identity(tmp_path: Path) -> None:
+@pytest.mark.parametrize("desktop", [False, True])
+def test_v3_evaluation_checkpoint_keeps_its_policy_identity(tmp_path: Path, desktop: bool) -> None:
+    model = small_model()
+    if desktop:
+        model = SelfPlayTransformer(
+            model.cfg,
+            model.ranges,
+            PlayerVocabulary(()),
+            max_opponent_queue=14,
+            critic_hidden_dim=8,
+            critic_kind="residual_scalar",
+            decoder_precision=model.decoder_precision,
+        )
     path = tmp_path / "actor.pt"
     save_evaluation_checkpoint(
         path,
-        small_model(),
+        model,
         stats(),
         provenance={
             "reference_sha256": "a" * 64,
@@ -289,9 +301,20 @@ def test_v3_evaluation_checkpoint_keeps_its_policy_identity(tmp_path: Path) -> N
     raw["format"] = "hal.o65.evaluation.v3"
     raw.pop("critic_kind")
     raw.pop("critic_depth")
+    if desktop:
+        raw["model"] = {
+            name.replace("critic.", "critic_residual.", 1): tensor for name, tensor in raw["model"].items()
+        }
     torch.save(raw, path)
     loaded = load_evaluation_checkpoint(path, device=torch.device("cpu"))
     assert loaded.policy_sha256 == expected.policy_sha256
+    for name, value in expected.model.state_dict().items():
+        torch.testing.assert_close(loaded.model.state_dict()[name], value, atol=0, rtol=0)
+    if desktop:
+        raw["model"]["critic.residual.down.bias"] = expected.model.state_dict()["critic.residual.down.bias"]
+        torch.save(raw, path)
+        with pytest.raises(ValueError, match="mixed evaluation"):
+            load_evaluation_checkpoint(path, device=torch.device("cpu"))
 
 
 @pytest.mark.parametrize(

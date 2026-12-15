@@ -54,6 +54,10 @@ enum Entry {
     @MainActor static func main() {
         do {
             let bundle = Bundle.main
+            if bundle.bundleURL.pathComponents.contains("AppTranslocation") ||
+                (try? bundle.bundleURL.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) == true {
+                throw CheckFailure(message: "Drag HAL into Applications in Finder. Eject the disk image, then open HAL from Applications.")
+            }
             let resources = bundle.resourceURL!.appendingPathComponent("hal/play")
             let runtime = bundle.executableURL!.deletingLastPathComponent().appendingPathComponent("HAL Runtime")
             let args = CommandLine.arguments

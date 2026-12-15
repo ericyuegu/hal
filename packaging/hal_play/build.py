@@ -1,15 +1,38 @@
 """Bundle the match worker, compile the native window, sign the assembled app."""
 
+import argparse
+import hashlib
 import plistlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from hal.play.catalog import write_catalog
 
 
+def disk_image(app: Path) -> None:
+    image = app.with_suffix(".dmg")
+    with TemporaryDirectory(dir=app.parent) as stage:
+        folder = Path(stage)
+        subprocess.run(["ditto", app, folder / app.name], check=True)
+        (folder / "Applications").symlink_to("/Applications")
+        subprocess.run(
+            ["hdiutil", "create", "-volname", "HAL", "-fs", "HFS+", "-srcfolder", folder, "-format", "UDZO", image],
+            check=True,
+        )
+    subprocess.run(["hdiutil", "verify", image], check=True)
+    with image.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    image.with_suffix(".dmg.sha256").write_text(f"{digest}  {image.name}\n")
+
+
 def main() -> None:
     root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--assets", type=Path, required=True)
+    assets = parser.parse_args().assets.resolve(strict=True)
     write_catalog(root / "hal/play")
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--noconfirm", str(root / "packaging/hal_play/HAL_Play.spec")],
@@ -17,6 +40,8 @@ def main() -> None:
         check=True,
     )
     app = root / "dist/HAL.app"
+    shutil.copyfile(assets / "Notices.txt", app / "Contents/Resources/Notices.txt")
+    shutil.copyfile(Path(__file__).with_name("Practice.txt"), app / "Contents/Resources/Practice.txt")
     native = app / "Contents/MacOS/HAL"
     sources = sorted((root / "packaging/hal_play/native").glob("*.swift"))
     subprocess.run(
@@ -66,7 +91,10 @@ def main() -> None:
     for target in (app / "Contents/MacOS/HAL Runtime", native, app):
         subprocess.run(["codesign", "--force", "--sign", "-", str(target)], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
-    print(app)
+    with TemporaryDirectory() as temp:
+        subprocess.run([native, "--self-check", Path(temp) / "report.json"], check=True, timeout=90)
+    disk_image(app)
+    print(app.with_suffix(".dmg"))
 
 
 if __name__ == "__main__":

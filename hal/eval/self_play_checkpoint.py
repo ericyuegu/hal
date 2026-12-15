@@ -55,7 +55,7 @@ class TrainingManifest(TypedDict):
     shards: list[CheckpointShard]
 
 
-def read_training_manifest(manifest_path: Path) -> TrainingManifest:
+def read_training_manifest(manifest_path: Path, *, desktop_actor: bool = False) -> TrainingManifest:
     """Validate the shared resume/evaluation envelope before loading any shard."""
     manifest = json.loads(manifest_path.read_text())
     fields = {
@@ -70,11 +70,15 @@ def read_training_manifest(manifest_path: Path) -> TrainingManifest:
     }
     if not isinstance(manifest, dict) or set(manifest) != fields:
         raise ValueError("checkpoint manifest schema changed")
-    if manifest["experiment"] != "065_selfplay_ppo" or (manifest["format"], manifest["version"]) not in (
+    supported: tuple[tuple[str, int], ...] = (
         (TRAINING_FORMAT, TRAINING_VERSION),
         ("hal.o65.training.v12", 12),
         ("hal.o65.training.v11", 11),
-    ):
+    )
+    # The published desktop actor predates league shards and resume format v11.
+    if desktop_actor:
+        supported = (("hal.o65.training.v9", 9), ("hal.o65.training.v8", 8))
+    if manifest["experiment"] != "065_selfplay_ppo" or (manifest["format"], manifest["version"]) not in supported:
         raise ValueError("unsupported checkpoint identity")
     if type(manifest["version"]) is not int or type(manifest["update"]) is not int or manifest["update"] < 0:
         raise ValueError("invalid checkpoint update")
@@ -125,7 +129,7 @@ def read_training_manifest(manifest_path: Path) -> TrainingManifest:
         suffix = {"training": "rank0.pt", "actor": "actor.pt"}.get(role)
         if suffix is None and re.fullmatch(r"simulator_[0-9]+_[0-9]+", role):
             suffix = "sim.zlib"
-        if suffix is None and re.fullmatch(r"league_[0-9]+", role):
+        if not desktop_actor and suffix is None and re.fullmatch(r"league_[0-9]+", role):
             suffix = "league.pt"
         if suffix is None or shard["name"] != f"{shard['sha256']}.{suffix}":
             raise ValueError("invalid checkpoint shard role or filename")
@@ -135,9 +139,9 @@ def read_training_manifest(manifest_path: Path) -> TrainingManifest:
     return cast(TrainingManifest, manifest)
 
 
-def _load_manifest_actor(manifest_path: Path) -> tuple[Path, str, object]:
+def _load_manifest_actor(manifest_path: Path, *, desktop_actor: bool = False) -> tuple[Path, str, object]:
     """Resolve, hash-verify, and deserialize the published actor in one pass."""
-    manifest = read_training_manifest(manifest_path)
+    manifest = read_training_manifest(manifest_path, desktop_actor=desktop_actor)
     actor: Path | None = None
     digest = ""
     for shard in manifest["shards"]:
@@ -166,9 +170,9 @@ def _load_manifest_actor(manifest_path: Path) -> tuple[Path, str, object]:
     return actor, digest, raw
 
 
-def evaluation_actor_path(manifest_path: Path) -> Path:
+def evaluation_actor_path(manifest_path: Path, *, desktop_actor: bool = False) -> Path:
     """Resolve the actor in a published update-boundary training checkpoint."""
-    actor, _, _ = _load_manifest_actor(manifest_path)
+    actor, _, _ = _load_manifest_actor(manifest_path, desktop_actor=desktop_actor)
     return actor
 
 
@@ -367,7 +371,26 @@ def load_evaluation_checkpoint(
         if decoder_precision is not None and decoder_precision != precision:
             raise ValueError("decoder precision differs from the evaluation checkpoint")
         queue, width = raw["max_opponent_queue"], raw["critic_hidden_dim"]
-        kind, depth = ("hl_gauss", 0) if legacy else (raw["critic_kind"], raw["critic_depth"])
+        if legacy:
+            # Published desktop v3 actors use the depth-zero scalar residual critic.
+            weights = raw["model"]
+            if not isinstance(weights, dict) or not all(isinstance(name, str) for name in weights):
+                raise ValueError("invalid evaluation model")
+            residual = any(name.startswith("critic_residual.") for name in weights)
+            if residual:
+                if any(name.startswith("critic.") for name in weights):
+                    raise ValueError("mixed evaluation critic formats")
+                raw["model"] = {
+                    (
+                        "critic." + name.removeprefix("critic_residual.")
+                        if name.startswith("critic_residual.")
+                        else name
+                    ): tensor
+                    for name, tensor in weights.items()
+                }
+            kind, depth = ("residual_scalar" if residual else "hl_gauss"), 0
+        else:
+            kind, depth = raw["critic_kind"], raw["critic_depth"]
         if any(
             requested is not None and requested != saved
             for requested, saved in ((critic_kind, kind), (critic_hidden_dim, width), (critic_depth, depth))

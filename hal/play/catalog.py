@@ -53,7 +53,7 @@ def write_catalog(root: Path) -> Path:
     if len(manifests) != 1:
         raise ValueError("stage a single O65 checkpoint pair")
     trained = manifests[0]
-    metadata = read_training_manifest(trained)
+    metadata = read_training_manifest(trained, desktop_actor=True)
     trained_checkpoint = verified_checkpoint(trained)
     reference = root / "reference/reference.json"
     reference_checkpoint = verified_checkpoint(reference)

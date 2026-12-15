@@ -6,12 +6,12 @@ from pathlib import Path
 
 import torch
 
-from hal.eval.self_play_checkpoint import PROXY_SHA256
 from hal.eval.self_play_checkpoint import EvaluationCheckpoint
 from hal.eval.self_play_checkpoint import load_evaluation_checkpoint
 from hal.eval.self_play_checkpoint import save_evaluation_checkpoint
 from hal.eval.self_play_checkpoint import sha256
 
+PROXY_SHA256 = "65e7e43e5cbb18a365a005922ec1cfd026ad807c045eae13b331f487b4ec82e6"
 STATISTICS_SHA256 = "6870bda6c0970826f6467407647cf9bb5901ef246b6947d87518db67252cdde3"
 REFERENCE_FORMAT = "hal.play.reference.v1"
 

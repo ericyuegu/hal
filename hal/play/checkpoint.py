@@ -25,7 +25,7 @@ def checkpoint_kind(manifest: Path) -> Model:
         return "o59"
     if isinstance(metadata, dict) and metadata.get("format") == "hal.play.reference.v1":
         return "pi_ref"
-    read_training_manifest(manifest)
+    read_training_manifest(manifest, desktop_actor=True)
     return "o65"
 
 
@@ -35,12 +35,12 @@ def verified_checkpoint(manifest: Path) -> EvaluationCheckpoint:
         from hal.play.reference import load_reference
 
         return load_reference(manifest)
-    metadata = read_training_manifest(manifest)
+    metadata = read_training_manifest(manifest, desktop_actor=True)
     if manifest.name != f"update-{metadata['update']:08d}.json":
         raise ValueError("checkpoint filename and update disagree")
     if metadata["provenance"]["git_sha"] != SOURCE_SHA:
         raise ValueError("checkpoint source revision differs from the bundled O65 source")
-    actor = evaluation_actor_path(manifest)
+    actor = evaluation_actor_path(manifest, desktop_actor=True)
     checkpoint = load_evaluation_checkpoint(actor, device=torch.device("cpu"))
     if checkpoint.model.decoder_precision != "bf16":
         raise ValueError("HAL Play requires the published BF16 O65 actor")
@@ -68,7 +68,7 @@ def retrieve_checkpoint(
             manifest = staging / name
             try:
                 download(name, manifest)
-                metadata = read_training_manifest(manifest)
+                metadata = read_training_manifest(manifest, desktop_actor=True)
                 if metadata["update"] != update:
                     raise ValueError("checkpoint filename and update disagree")
                 actors = [shard for shard in metadata["shards"] if shard["role"] == "actor"]

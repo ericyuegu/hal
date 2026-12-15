@@ -1,19 +1,40 @@
-"""Identify local Slippi builds independently of online evaluation."""
+"""Identify Slippi netplay builds for local practice."""
 
 import hashlib
 import os
-import platform
 import plistlib
-import subprocess
 import sys
 from pathlib import Path
 
 import melee.console
 
-MAC_DMG_SHA256 = "f9732bc93370f74dc4dd52194a5182018b4272b1dfbb4cb001a972b9b89ae82f"
-MAC_EXECUTABLE_SHA256 = "854605a2db08be12b5300f27980772349a3107ebcc243cc82cfd71c5d48eae8b"
-LOCAL_SHA256 = "83bae24e41f95574441eceef53d5879595d4c1bfa8f78a4c2ecd966e4668788b"
-MAC_RELEASE = "https://github.com/project-slippi/Ishiiruka/releases/tag/v3.6.4"
+
+class SlippiAppError(ValueError):
+    pass
+
+
+def mac_slippi_build(executable: Path) -> str:
+    contents = executable.parent.parent
+    if executable.parent.name != "MacOS" or contents.name != "Contents" or contents.parent.suffix != ".app":
+        raise SlippiAppError("Choose the Slippi Dolphin app from Slippi Launcher.")
+    with (contents / "Info.plist").open("rb") as source:
+        info = plistlib.load(source)
+    if (
+        not isinstance(info, dict)
+        or info.get("CFBundleIdentifier") != "com.project-slippi.dolphin"
+        or info.get("CFBundleExecutable") != executable.name
+        or not executable.is_file()
+        or not os.access(executable, os.X_OK)
+    ):
+        raise SlippiAppError("Choose the Slippi Dolphin app from Slippi Launcher.")
+    # Netplay and Playback share the same bundle identifier and revision on macOS.
+    profile = contents / "Resources/Sys/GameSettings/GALE01r2.ini"
+    if not profile.is_file() or b"$Required: Slippi Playback" in profile.read_bytes():
+        raise SlippiAppError("Choose Slippi Launcher's netplay app for local practice.")
+    # The Mac plist reports Dolphin 5.0 across Slippi releases. Record the actual
+    # executable without launching a second GUI process to query --version.
+    with executable.open("rb") as source:
+        return "sha256:" + hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def resolve_slippi(selected: Path) -> Path:
@@ -21,16 +42,20 @@ def resolve_slippi(selected: Path) -> Path:
     if selected.suffix == ".app":
         with (selected / "Contents/Info.plist").open("rb") as source:
             info = plistlib.load(source)
-        executable = info.get("CFBundleExecutable")
+        executable = info.get("CFBundleExecutable") if isinstance(info, dict) else None
         if not isinstance(executable, str) or Path(executable).name != executable:
-            raise ValueError("Slippi bundle has an invalid executable name")
+            raise SlippiAppError("Slippi bundle has an invalid executable name")
         selected = selected / "Contents/MacOS" / executable
     if not selected.is_file():
-        raise ValueError(f"Slippi executable is missing: {selected}")
+        raise SlippiAppError(f"Slippi executable is missing: {selected}")
     return selected
 
 
 def local_dolphin_version(executable: Path) -> melee.console.DolphinVersion:
+    if sys.platform == "darwin":
+        build = mac_slippi_build(executable)
+        print(f"Slippi Dolphin for Mac ({build})", flush=True)
+        return melee.console.DolphinVersion(False, build, melee.console.DolphinBuild.NETPLAY)
     with executable.open("rb") as source:
         magic = source.read(4)
         source.seek(0)
@@ -43,18 +68,7 @@ def local_dolphin_version(executable: Path) -> melee.console.DolphinVersion:
                 magic == b"\x7fELF" and executable.name.startswith("Slippi_Online") and os.access(executable, os.X_OK)
             )
         if not valid:
-            raise ValueError("Choose Slippi Launcher's netplay executable.")
+            raise SlippiAppError("Choose Slippi Launcher's netplay executable.")
         print(f"Local Slippi SHA-256 {digest}", flush=True)
         return melee.console.DolphinVersion(False, "sha256:" + digest, melee.console.DolphinBuild.NETPLAY)
-    if sys.platform != "darwin":
-        raise ValueError("Unsupported local platform")
-    if digest not in (MAC_EXECUTABLE_SHA256, LOCAL_SHA256):
-        raise ValueError(
-            f"unsupported local Slippi executable (sha256 {digest}); select Slippi Local or official Slippi 3.6.4"
-        )
-    # The official 3.6.4 Mac release contains an Intel executable.
-    if sys.platform == "darwin" and platform.machine() == "arm64":
-        result = subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"], capture_output=True, check=False)
-        if result.returncode:
-            raise RuntimeError("Slippi 3.6.4 requires Rosetta. Install Rosetta, then start the match again.")
-    return melee.console.DolphinVersion(mainline=False, version="3.6.4", build=melee.console.DolphinBuild.NETPLAY)
+    raise SlippiAppError("Unsupported local platform")

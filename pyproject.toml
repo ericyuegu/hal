@@ -110,6 +110,9 @@ known-first-party = ["hal"]
 known-third-party = ["docker", "libmelee", "slippi-Ishiiruka", "wandb"]
 force-single-line = true
 
+[tool.ty.analysis]
+allowed-unresolved-imports = ["mlx.core", "onnxruntime"]
+
 [tool.ty.environment]
 root = ["."]
 

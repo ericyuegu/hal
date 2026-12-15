@@ -15,7 +15,7 @@ def main() -> None:
     args = parser.parse_args()
     checkpoint = verified_checkpoint(args.manifest)
     args.destination.mkdir(parents=True, exist_ok=False)
-    shutil.copy2(evaluation_actor_path(args.manifest), args.destination)
+    shutil.copy2(evaluation_actor_path(args.manifest, desktop_actor=True), args.destination)
     shutil.copy2(args.manifest, args.destination)
     print(f"Verified O65 update {checkpoint.provenance['update']}, actor {checkpoint.checkpoint_sha256}")
 

@@ -9,7 +9,6 @@ from test_o65_evaluation import row
 from test_o65_evaluation import small_model
 from test_o65_evaluation import stats
 
-from hal.eval.self_play_checkpoint import PROXY_SHA256
 from hal.eval.self_play_checkpoint import EvaluationCheckpoint
 from hal.eval.self_play_checkpoint import load_evaluation_checkpoint
 from hal.eval.self_play_checkpoint import save_evaluation_checkpoint
@@ -22,6 +21,7 @@ from hal.play.conditioning import write_conditioning
 from hal.play.inference import DynamicConditioner
 from hal.play.inference import LocalDecoder
 from hal.play.inference import LocalPolicy
+from hal.play.reference import PROXY_SHA256
 from hal.play.reference import REFERENCE_FORMAT
 from hal.play.reference import STATISTICS_SHA256
 from hal.play.reference import load_reference
@@ -67,6 +67,7 @@ def test_settings_migrate_then_preserve_selected_model_and_live_values(tmp_path:
     path = tmp_path / "settings.json"
     old = asdict(Settings())
     for name in (
+        "uncapped",
         "player1_identity",
         "player2_identity",
         "o59_timing",

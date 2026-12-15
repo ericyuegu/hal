@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import cast
 
-import mlx.core as mx
 import numpy as np
 import torch
 
@@ -15,6 +14,11 @@ from hal.models.controller_codec import CONTROLLER_DECODE_ORDER as ORDER
 from hal.models.controller_codec import CONTROLLER_GROUP_NAMES as GROUPS
 from hal.play.encoder import Encoder
 from hal.wire import ACTION_DIM
+
+try:
+    import mlx.core as mx
+except ImportError as error:
+    raise RuntimeError("Install the Mac practice dependencies to use MLX.") from error
 
 
 def array(t: torch.Tensor) -> mx.array:

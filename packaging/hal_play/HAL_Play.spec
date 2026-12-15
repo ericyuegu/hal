@@ -12,6 +12,10 @@ if not (root / "hal/play/reference/reference.json").is_file() or not (root / "ha
 if len(list(checkpoint.glob("update-*.json"))) != 1:
     raise ValueError("stage a verified checkpoint pair in hal/play/checkpoint")
 
+o59 = root / "hal/play/o59"
+manifest = json.loads((o59 / "o59.json").read_text())
+o59_files = [(str(o59 / name), "hal/play/o59") for name in ("o59.json", manifest["actor"], manifest["statistics"])]
+
 metadata = root / "build/hal-play/build-info.json"
 metadata.parent.mkdir(parents=True, exist_ok=True)
 revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
@@ -21,7 +25,7 @@ a = Analysis(
     [str(root / "packaging/hal_play/entry.py")],
     pathex=[str(root)],
     binaries=[(str(Path(mx.__file__).parent / "lib/libmlx.dylib"), "mlx/lib")],
-    datas=[(str(Path(mx.__file__).parent / "lib/mlx.metallib"), "."), (str(checkpoint), "hal/play/checkpoint"), (str(root / "hal/play/o59"), "hal/play/o59"), (str(root / "hal/play/reference"), "hal/play/reference"),
+    datas=[(str(Path(mx.__file__).parent / "lib/mlx.metallib"), "."), (str(checkpoint), "hal/play/checkpoint"), *o59_files, (str(root / "hal/play/reference"), "hal/play/reference"),
            (str(root / "hal/play/models.json"), "hal/play"), (str(metadata), "hal/play"), *collect_data_files("melee")],
     hiddenimports=["mlx._reprlib_fix", "mlx.__array_api_info", "hal.play.runner", "hal.play.games", "hal.play.checkpoint"],
     excludes=["modal", "wandb", "streaming", "transformers", "torchvision", "matplotlib", "IPython", "pytest", "cairosvg", "tkinter", "_tkinter"],
@@ -36,5 +40,5 @@ exe = EXE(
 collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="HAL Runtime")
 app = BUNDLE(
     collection, name="HAL.app", bundle_identifier="com.ericyuegu.hal-play-120",
-    info_plist={"CFBundleShortVersionString": "1.5.0", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
+    info_plist={"CFBundleShortVersionString": "1.5.2", "CFBundleVersion": "152", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
 )

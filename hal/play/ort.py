@@ -33,7 +33,10 @@ def verify_graph(graph: Path, actor: str) -> None:
 class OrtStep:
     @torch.inference_mode()
     def __init__(self, checkpoint: O59Checkpoint, batch: GpuObservationBatch, backend: str) -> None:
-        import onnxruntime as ort
+        try:
+            import onnxruntime as ort
+        except ImportError as error:
+            raise RuntimeError("Install the desktop practice dependencies to use ONNX Runtime.") from error
 
         self.ort = ort
         provider, self.device = PROVIDERS[backend]

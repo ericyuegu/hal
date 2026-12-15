@@ -1,7 +1,8 @@
 name: Desktop practice
 on:
   push:
-    branches: [windows-practice]
+    branches: [windows-practice, main]
+    paths: [".github/workflows/windows.yml", "hal/play/**", "hal/inference/**", "packaging/windows/**"]
   workflow_dispatch:
 permissions:
   contents: read
