@@ -41,6 +41,7 @@ from hal.sim.session import DolphinGraphicsBackend
 from hal.sim.session import Matchup
 from hal.sim.session import PlayerSetup
 from hal.sim.session import Session
+from hal.sim.session import SessionCanceled
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,7 +245,12 @@ def run_match(
                 )
                 if forced is not None:
                     before = time.perf_counter()
-                    frame, playing = session.step(dict(forced))
+                    try:
+                        frame, playing = session.step(dict(forced))
+                    except SessionCanceled:
+                        if not canceled():
+                            raise
+                        break
                     step_seconds += time.perf_counter() - before
                     frames += 1
                     frame_seconds.append(time.perf_counter() - frame_started)
@@ -296,7 +302,12 @@ def run_match(
                 policy_seconds += time.perf_counter() - inference_started
 
             before = time.perf_counter()
-            frame, playing = session.step(inputs, on_inputs_flushed=infer_after_flush)
+            try:
+                frame, playing = session.step(inputs, on_inputs_flushed=infer_after_flush)
+            except SessionCanceled:
+                if not canceled():
+                    raise
+                break
             step_seconds += time.perf_counter() - before - (policy_seconds - policy_before)
             frames += 1
             frame_seconds.append(time.perf_counter() - frame_started)

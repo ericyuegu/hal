@@ -188,3 +188,34 @@ def test_uncapped_cpu_match(tmp_path: Path) -> None:
     assert not matchup.players[0].uses_adapter
     with pytest.raises(ValueError, match="boolean"):
         Settings(uncapped=1)
+
+
+def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import hal.play.runner as runner
+    from hal.sim.session import SessionCanceled
+
+    iso = tmp_path / "test.iso"
+    iso.touch()
+    checkpoint = Mock(checkpoint_sha256="actor", policy_sha256="policy", provenance={"update": 1})
+    checkpoint.model.decoder_precision = "fp32"
+    monkeypatch.setattr(runner, "checkpoint_kind", lambda _: "o65")
+    monkeypatch.setattr(runner, "verified_checkpoint", lambda _: checkpoint)
+    monkeypatch.setattr(runner, "resolve_identity", lambda *_: 0)
+    monkeypatch.setattr(runner, "LocalPolicy", Mock(return_value=Mock(conditioning=runner.Conditioning())))
+    monkeypatch.setattr(runner, "source_revision", lambda: "test")
+    session = Mock()
+    post = {"character": 1, "stock": 4, "airborne": False}
+    frame = {"ports": {port: {"leader": {"post": post}} for port in (1, 2)}}
+    session.start_match.return_value = frame
+    session.step.side_effect = [(frame, True), SessionCanceled("stop")]
+    result = runner.run_match(
+        Settings(iso=str(iso), mode="cpu", player2_sd_stocks=1),
+        tmp_path / "manifest.json",
+        tmp_path,
+        lambda: session.step.call_count == 2,
+        lambda _: None,
+        seed=1,
+        session=session,
+    )
+    assert result.frames == 1
+    assert json.loads((tmp_path / "metrics.json").read_text())["frames"] == 1
