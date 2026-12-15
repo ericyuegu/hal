@@ -53,8 +53,10 @@ def main() -> None:
         copy = Path(temp) / "HAL"
         shutil.copytree(folder, copy)
         report = Path(temp) / "result.json"
-        task = subprocess.run([str(copy / "HAL.exe"), "--check", str(report)], cwd=temp, timeout=360, check=False)
-        print(report.read_text() if report.exists() else "No report from HAL.exe", flush=True)
+        try:
+            task = subprocess.run([str(copy / "HAL.exe"), "--check", str(report)], cwd=temp, timeout=360, check=False)
+        finally:
+            print(report.read_text() if report.exists() else "No report from HAL.exe", flush=True)
         task.check_returncode()
         result = json.loads(report.read_text())
         if result["source_revision"] != commit:

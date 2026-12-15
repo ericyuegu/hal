@@ -540,3 +540,17 @@ def test_rematch_waits_for_other_bot_to_change_character() -> None:
         state.players[2].coin_down = down
         session._drive_menus(state)
         assert session._menu_helpers[1].menu_helper_simple.call_args.kwargs["autostart"] is ready
+
+
+def test_windows_dolphin_uses_job_instead_of_posix_process_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    process = Mock(pid=123)
+    process.poll.return_value = None
+    launch = Mock(return_value=process)
+    monkeypatch.setattr(session_module.sys, "platform", "win32")
+    monkeypatch.setattr(session_module, "_PARENT_BOUND_POPEN_ORIGINAL", launch)
+    monkeypatch.setattr(session_module, "_PARENT_BOUND_DOLPHIN_BATCH", True)
+    session_module._spawn_parent_bound(["Slippi Dolphin.exe", "-e", "game.iso"], env={"TEMP": "folder"})
+    launch.assert_called_once_with(["Slippi Dolphin.exe", "-b", "-e", "game.iso"], env={"TEMP": "folder"})
+    session_module.teardown_console(Mock(_process=process, controllers=[]), None)
+    process.terminate.assert_called_once_with()
+    process.kill.assert_called_once_with()

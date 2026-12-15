@@ -104,7 +104,10 @@ def test_waiting_releases_bot_inputs_without_closing_session(
     assert games.wait_for_next_game(session, Settings(), path, 1, lambda: True) is None
 
 
-def test_games_reuse_session_and_start_fresh_policy_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("backend", ["cpu", "mps"])
+def test_games_reuse_session_and_start_fresh_policy_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
     session = Mock()
     session.__enter__ = Mock(return_value=session)
     session.__exit__ = Mock(return_value=False)
@@ -116,11 +119,18 @@ def test_games_reuse_session_and_start_fresh_policy_runs(tmp_path: Path, monkeyp
     monkeypatch.setattr(games, "run_match", run)
     monkeypatch.setattr(games, "wait_for_next_game", wait)
     games.run_games(
-        Settings(mode="watch"), tmp_path / "actor.json", tmp_path, lambda: False, lambda _pid: None, seed=7
+        Settings(mode="watch"),
+        tmp_path / "actor.json",
+        tmp_path,
+        lambda: False,
+        lambda _pid: None,
+        seed=7,
+        backend=backend,
     )
     create.assert_called_once()
     assert run.call_count == 2
     first, second = run.call_args_list
+    assert first.kwargs["backend"] == second.kwargs["backend"] == backend
     assert first.kwargs["session"] is second.kwargs["session"] is session
     assert not first.kwargs["resume"] and second.kwargs["resume"]
     assert first.kwargs["seed"] == 7 and second.kwargs["seed"] == 8

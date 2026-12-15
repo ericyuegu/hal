@@ -10,7 +10,28 @@ In packaging/windows/frames.npz, use numeric observations and player 2 controlle
 
 For each frame, read the queued action before requesting a new plan. Check all 384 outputs, including the initial delay and eviction from the 256-frame history. Restart with the same seed and replay the same inputs in the same worker. Compare both complete action sequences byte for byte with the control. Investigate any discrepancy before release. Record inference p95 and replay throughput separately from Dolphin fps.
 
+## Build a private candidate
+
+From a fresh checkout of the candidate revision, use PowerShell with Git and Python 3.14 x64. Run from the repository root.
+
+```powershell
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r packaging/windows/requirements.txt
+.\.venv\Scripts\python.exe packaging/windows/stage.py
+.\.venv\Scripts\python.exe packaging/windows/build.py
+```
+
+Stop on any failure. After a pass, compress the entire dist\HAL folder. Compute the ZIP hash with Get-FileHash and use that same ZIP for both physical PCs. The Windows workflow runs through the build step without uploading the app.
+
 ## Check the Windows package
+
+Extract the ZIP. In PowerShell, open the HAL folder and run the following commands. Expect exit code zero and a JSON report with the candidate revision, model hash and reference digest.
+
+```powershell
+$p = Start-Process .\HAL.exe -ArgumentList '--check result.json' -Wait -PassThru
+$p.ExitCode
+Get-Content .\result.json
+```
 
 Run the extracted executable in a directory containing spaces outside the checkout. Exercise the GUI and model check without a game image. Verify the bundled Slippi 3.6.4 hash, reject a changed executable, create a temporary controller profile and exercise a Windows named pipe. Run again on a clean Windows 11 x64 PC with no Python or developer tools. Verify any runtime prerequisites on that PC.
 
@@ -22,5 +43,7 @@ Use a tester's own NTSC Melee 1.02 image. Keep it off hosted runners. Use normal
 2. Play ten consecutive games in the same Dolphin process. Switch characters, vary the stage and check the option to pause between games. Verify clean inputs at the start of each game. Check every replay opens and corresponds to the correct game.
 3. Run at least 20 minutes on each PC. Require at least 59 average gameplay fps per match, p99 frame time below 33.4 ms and no 60-frame window below 50 fps. Exclude menus and model startup. Record cold start separately. Any persistent slowdown, missed inputs or hangs block release.
 4. Stop during startup, character select, live play and between games. Close Dolphin independently and disconnect the adapter. Reopen HAL after each case. Verify a useful error or clean recovery, no orphan process and a successful next launch. Try missing files, the wrong Slippi version and paths with spaces and non-ASCII characters.
+
+In %LOCALAPPDATA%\HAL\matches, open the session folder. Read metrics.json for game 1 and games\0002\metrics.json onward for rematches. Compare fps, frame_ms_p99 and minimum_60_frame_fps for every completed game. Check the sum of wall_seconds for at least 1,200 seconds of play. Record the Dolphin PID across rematches.
 
 Keep per-game metrics, test results and the failing seed with the candidate hash. Redact identifiers and local paths before sharing logs. An automated pass alone does not establish controller behavior or real-time gameplay.

@@ -8,6 +8,8 @@ import sys
 import time
 import tkinter as tk
 import traceback
+from contextlib import redirect_stderr
+from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -50,8 +52,13 @@ def worker(folder: Path) -> None:
         time.sleep(0.05)
     else:
         raise TimeoutError("HAL could not start the match worker.")
-    with (folder / "worker.log").open("w", encoding="utf-8", buffering=1) as log:
-        sys.stderr = sys.stdout = log
+    with (
+        (folder / "worker.log").open("w", encoding="utf-8", buffering=1) as log,
+        redirect_stderr(log),
+        redirect_stdout(log),
+    ):
+        if (folder / "stop").exists():
+            return
         try:
             import torch
 
@@ -68,6 +75,8 @@ def worker(folder: Path) -> None:
             def started(pid: int) -> None:
                 (folder / "dolphin.pid").write_text(str(pid))
 
+            if stopped():
+                return
             try:
                 run_games(
                     settings,
@@ -310,16 +319,25 @@ def main() -> None:
     if len(sys.argv) == 3 and sys.argv[1] == "--check":
         report = Path(sys.argv[2])
         try:
+            report.write_text("Loading the model libraries")
             from check import check_package
 
             with TemporaryDirectory() as directory:
+                report.write_text("Opening practice")
                 root = tk.Tk()
                 ui = Practice(root, Path(directory))
                 root.update()
                 ui.character.current(1)
+                report.write_text("Checking worker cancellation")
+                ui.start()
+                ui.stop()
+                if ui.process is None or ui.process.wait(timeout=45) != 0 or (ui.folder / "dolphin.pid").exists():
+                    raise RuntimeError("Failed to cancel practice during startup")
+                ui.poll()
                 ui.close()
                 if load_settings(ui.file).character != "FALCO":
                     raise ValueError("Character selection was lost")
+                report.write_text("Checking controller and policy")
                 result = check_package(SLIPPI, Path(directory))
             report.write_text(json.dumps(result))
         except Exception:
