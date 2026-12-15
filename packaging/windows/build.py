@@ -26,6 +26,10 @@ def main() -> None:
             "HAL",
             "--paths",
             ".",
+            "--collect-binaries",
+            "onnxruntime",
+            "--exclude-module",
+            "onnx",
             "--collect-data",
             "melee",
             "--add-data",
@@ -47,14 +51,18 @@ def main() -> None:
         check=True,
     )
     folder = Path("dist/HAL")
-    shutil.copytree("Slippi", folder / "Slippi")
+    exe = "HAL.exe" if sys.platform == "win32" else "HAL"
+    emulator = "Slippi Dolphin.exe" if sys.platform == "win32" else "Slippi_Online-x86_64.AppImage"
     shutil.copy("Notices.txt", folder)
     with TemporaryDirectory(prefix="HAL practice test ") as temp:
         copy = Path(temp) / "HAL"
         shutil.copytree(folder, copy)
+        shutil.copytree("Slippi", copy / "Slippi")
+        if not (copy / "Slippi" / emulator).is_file():
+            raise ValueError("Missing emulator fixture")
         report = Path(temp) / "result.json"
         try:
-            task = subprocess.run([str(copy / "HAL.exe"), "--check", str(report)], cwd=temp, timeout=360, check=False)
+            task = subprocess.run([str(copy / exe), "--check", str(report)], cwd=temp, timeout=360, check=False)
         finally:
             print(report.read_text() if report.exists() else "No report from HAL.exe", flush=True)
         task.check_returncode()

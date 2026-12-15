@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+import sys
 import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +12,7 @@ import numpy as np
 import torch
 
 from hal.play.conditioning import Conditioning
+from hal.play.inference import Backend
 from hal.play.o59_checkpoint import load_o59
 from hal.play.o59_inference import O59Policy
 from hal.sim.native import OBSERVATION_FIELDS
@@ -19,7 +22,7 @@ from hal.sim.rollout import Slot
 ACTOR = "4888840dbf66304e9d62b3c00ca62cd4060beb6aff9f6407ae6db51280b4ef18"
 
 
-def check_policy(manifest: Path, fixture: Path) -> dict[str, str | float | int]:
+def check_policy(manifest: Path, fixture: Path, backend: Backend = "ort") -> dict[str, str | float | int]:
     torch.set_num_threads(4)
     with np.load(fixture, allow_pickle=False) as archive:
         data = dict(archive)
@@ -30,7 +33,7 @@ def check_policy(manifest: Path, fixture: Path) -> dict[str, str | float | int]:
     checkpoint = load_o59(manifest)
     if checkpoint.checkpoint_sha256 != ACTOR or len(frames) != 384:
         raise ValueError("Wrong checkpoint or replay length")
-    policy = O59Policy(checkpoint, (2,), seed=42, backend="cpu", delay=8, replan=4)
+    policy = O59Policy(checkpoint, (2,), seed=42, backend=backend, delay=8, replan=4)
     slot = Slot(0, 2)
     try:
         policy.warmup()
@@ -56,6 +59,7 @@ def check_policy(manifest: Path, fixture: Path) -> dict[str, str | float | int]:
             raise ValueError(f"Windows disagrees with the CPU reference: {digests[0]}")
         return {
             "actor": ACTOR,
+            "backend": backend,
             "frames_per_game": len(frames),
             "digest": digests[0],
             "replay_fps": len(frames) / elapsed,
@@ -65,10 +69,8 @@ def check_policy(manifest: Path, fixture: Path) -> dict[str, str | float | int]:
         policy.close()
 
 
-def check_package(slippi: Path, folder: Path) -> dict[str, str | float | int]:
+def check_package(slippi: Path, folder: Path, backend: Backend = "ort") -> dict[str, str | float | int]:
     import melee
-    import win32file
-    import win32pipe
 
     from hal.play.app import bundled_manifest
     from hal.play.build_info import source_revision
@@ -90,31 +92,57 @@ def check_package(slippi: Path, folder: Path) -> dict[str, str | float | int]:
         console = session._console
         console.setup_dolphin_controller(1, melee.ControllerType.GCN_ADAPTER)
         controller = melee.Controller(console=console, port=2, fix_analog_inputs=False)
-        server = win32pipe.CreateNamedPipe(
-            console.get_dolphin_pipes_path(2),
-            win32pipe.PIPE_ACCESS_INBOUND,
-            win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_WAIT,
-            1,
-            4096,
-            4096,
-            5000,
-            None,
-        )
-        try:
-            if not controller.connect():
-                raise RuntimeError("Controller failed to connect")
-            controller.press_button(melee.Button.BUTTON_A)
-            controller.flush()
-            _, commands = win32file.ReadFile(server, 4096)
-            if b"PRESS A" not in commands or b"FLUSH" not in commands:
-                raise RuntimeError(f"Unexpected commands: {commands!r}")
-        finally:
-            win32file.CloseHandle(server)
-    result = check_policy(bundled_manifest("o59"), Path(__file__).with_name("frames.npz"))
-    result.update(source_revision=source_revision(), controller="named pipe passed", slippi=version.version)
+        if sys.platform == "win32":
+            import win32file
+            import win32pipe
+
+            server = win32pipe.CreateNamedPipe(
+                console.get_dolphin_pipes_path(2),
+                win32pipe.PIPE_ACCESS_INBOUND,
+                win32pipe.PIPE_TYPE_BYTE | win32pipe.PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                5000,
+                None,
+            )
+            try:
+                if not controller.connect():
+                    raise RuntimeError("Controller failed to connect")
+                controller.press_button(melee.Button.BUTTON_A)
+                controller.flush()
+                _, commands = win32file.ReadFile(server, 4096)
+                if b"PRESS A" not in commands or b"FLUSH" not in commands:
+                    raise RuntimeError(f"Unexpected commands: {commands!r}")
+            finally:
+                win32file.CloseHandle(server)
+        else:
+            fd = os.open(console.get_dolphin_pipes_path(2), os.O_RDONLY | os.O_NONBLOCK)
+            try:
+                if not controller.connect():
+                    raise RuntimeError("Cannot open controller pipe")
+                controller.press_button(melee.Button.BUTTON_A)
+                controller.flush()
+                commands = os.read(fd, 4096)
+                if b"PRESS A" not in commands or b"FLUSH" not in commands:
+                    raise RuntimeError("Bad controller commands")
+            finally:
+                os.close(fd)
+    result = check_policy(bundled_manifest("o59"), Path(__file__).with_name("frames.npz"), backend)
+    result.update(source_revision=source_revision(), controller="pipe passed", slippi=version.version)
     return result
 
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        print(json.dumps(check_package(Path("Slippi/Slippi Dolphin.exe").resolve(strict=True), Path(directory))))
+        print(
+            json.dumps(
+                check_package(
+                    (
+                        Path("Slippi")
+                        / ("Slippi Dolphin.exe" if sys.platform == "win32" else "Slippi_Online-x86_64.AppImage")
+                    ).resolve(strict=True),
+                    Path(directory),
+                )
+            )
+        )

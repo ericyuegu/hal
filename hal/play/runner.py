@@ -2,6 +2,7 @@
 
 import json
 import platform
+import socket
 import sys
 import time
 from collections.abc import Callable
@@ -88,8 +89,12 @@ def create_session(
     # Slippi 3.6.4 resets its limiter after falling 8 ms behind. Allow recovery
     # from local controller and graphics stalls before discarding elapsed time.
     timing_variance = 100 if sys.platform == "darwin" else None
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("", 0))
+        slippi_port = probe.getsockname()[1]
     return Session(
         iso,
+        slippi_port=slippi_port,
         dolphin_path=executable,
         replay_dir=replay_dir,
         blocking_input=True,

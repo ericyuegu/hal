@@ -1,6 +1,7 @@
-"""Validate the tested Slippi 3.6.4 executable for local matches."""
+"""Identify local Slippi builds independently of online evaluation."""
 
 import hashlib
+import os
 import platform
 import plistlib
 import subprocess
@@ -9,9 +10,6 @@ from pathlib import Path
 
 import melee.console
 
-from hal.sim.netplay import tested_dolphin_version
-
-WINDOWS_SHA256 = "a837d9f76b68c40b213618d584bdd1d4330224c58b595446f3538ff22a2f7518"
 MAC_DMG_SHA256 = "f9732bc93370f74dc4dd52194a5182018b4272b1dfbb4cb001a972b9b89ae82f"
 MAC_EXECUTABLE_SHA256 = "854605a2db08be12b5300f27980772349a3107ebcc243cc82cfd71c5d48eae8b"
 LOCAL_SHA256 = "83bae24e41f95574441eceef53d5879595d4c1bfa8f78a4c2ecd966e4668788b"
@@ -33,14 +31,24 @@ def resolve_slippi(selected: Path) -> Path:
 
 
 def local_dolphin_version(executable: Path) -> melee.console.DolphinVersion:
-    if sys.platform not in ("darwin", "win32"):
-        return tested_dolphin_version(str(executable))
     with executable.open("rb") as source:
+        magic = source.read(4)
+        source.seek(0)
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    if sys.platform == "win32":
-        if digest != WINDOWS_SHA256:
-            raise ValueError("Choose Slippi Dolphin.exe from the official Windows 3.6.4 release.")
-    elif digest not in (MAC_EXECUTABLE_SHA256, LOCAL_SHA256):
+    if sys.platform in ("linux", "win32"):
+        if sys.platform == "win32":
+            valid = magic.startswith(b"MZ") and executable.name.lower() == "slippi dolphin.exe"
+        else:
+            valid = (
+                magic == b"\x7fELF" and executable.name.startswith("Slippi_Online") and os.access(executable, os.X_OK)
+            )
+        if not valid:
+            raise ValueError("Choose Slippi Launcher's netplay executable.")
+        print(f"Local Slippi SHA-256 {digest}", flush=True)
+        return melee.console.DolphinVersion(False, "sha256:" + digest, melee.console.DolphinBuild.NETPLAY)
+    if sys.platform != "darwin":
+        raise ValueError("Unsupported local platform")
+    if digest not in (MAC_EXECUTABLE_SHA256, LOCAL_SHA256):
         raise ValueError(
             f"unsupported local Slippi executable (sha256 {digest}); select Slippi Local or official Slippi 3.6.4"
         )

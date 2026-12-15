@@ -13,6 +13,12 @@ if __name__ == "__main__":
         if sys.stderr is None:
             sys.stderr = sink
         multiprocessing.freeze_support()
+        if sys.platform == "linux" and sys.argv[1:3] == ["-m", "hal.sim.pdeathsig_exec"]:
+            from hal.sim.pdeathsig_exec import main as exec_dolphin
+
+            del sys.argv[1:3]
+            os.environ["LD_LIBRARY_PATH"] = os.environ.pop("LD_LIBRARY_PATH_ORIG", "")
+            exec_dolphin()
         try:
             from window import main
         except Exception:

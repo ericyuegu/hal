@@ -6,16 +6,14 @@ from typing import cast
 import mlx.core as mx
 import numpy as np
 import torch
-from torch import Tensor
 
 from hal.inference.gpu_observations import GpuObservationBatch
-from hal.inference.gpu_observations import packed_features
-from hal.inference.observation_history import ObservationLayout
 from hal.models.action_sequence import ActionSequenceTransformer
 from hal.models.action_sequence import TemporalBlock
 from hal.models.attention import Block
 from hal.models.controller_codec import CONTROLLER_DECODE_ORDER as ORDER
 from hal.models.controller_codec import CONTROLLER_GROUP_NAMES as GROUPS
+from hal.play.encoder import Encoder
 from hal.wire import ACTION_DIM
 
 
@@ -47,20 +45,6 @@ def attention(q: mx.array, k: mx.array, v: mx.array, mask: mx.array | str | None
         .transpose(0, 2, 1, 3)
         .reshape(q.shape[0], -1, 1024)
     )
-
-
-class Encoder(torch.nn.Module):
-    def __init__(self, model: ActionSequenceTransformer, layout: ObservationLayout) -> None:
-        super().__init__()
-        self.model = model
-        self.layout = layout
-
-    def forward(
-        self, floats: Tensor, cats: Tensor, player: Tensor, raw: Tensor, forced: Tensor
-    ) -> tuple[Tensor, Tensor]:
-        indices = self.model.codec.quantize(raw)
-        x = self.model.context_tokens(packed_features(self.layout, floats, cats, player), indices)
-        return x, torch.cat((indices[:, -1:], self.model.codec.quantize(forced)), 1).int()
 
 
 class AppleStep:

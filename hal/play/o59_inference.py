@@ -37,6 +37,7 @@ from hal.wire import ACTION_DIM
 
 if TYPE_CHECKING:
     from hal.play.apple import AppleStep
+    from hal.play.ort import OrtStep
 
 
 class ScalarConditioner(ReturnConditioner):
@@ -130,7 +131,9 @@ class O59Policy:
             raise ValueError("unsupported 059 timing")
         if not ports or len(set(ports)) != len(ports) or any(type(p) is not int or p not in (1, 2) for p in ports):
             raise ValueError("059 requires distinct ports from 1 and 2")
-        if backend not in ("cpu", "mps") or (backend == "mps" and not torch.backends.mps.is_available()):
+        if backend not in ("cpu", "mps", "ort", "dml", "cuda") or (
+            backend == "mps" and not torch.backends.mps.is_available()
+        ):
             raise ValueError("selected 059 backend is unavailable")
         if type(seed) is not int or seed < 0:
             raise ValueError("sampling seed must be nonnegative")
@@ -160,7 +163,7 @@ class O59Policy:
         self.forced = torch.zeros(len(ports), delay, ACTION_DIM, device=self.device)
         self.uniforms = torch.full((delay + replan, 4, len(ports)), 0.5, device=self.device)
         self.values = torch.zeros(len(ports), device=self.device)
-        self.engine: AppleStep | None = None
+        self.engine: AppleStep | OrtStep | None = None
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hal-o59")
         try:
             if backend == "mps":
@@ -168,6 +171,12 @@ class O59Policy:
 
                 # MLX associates its Metal stream with the calling thread.
                 self.engine = self.executor.submit(AppleStep, self.model, self.batch, delay, replan).result()
+            elif backend in ("ort", "dml", "cuda"):
+                from hal.play.ort import OrtStep
+
+                if (delay, replan, ports) != (8, 4, (2,)):
+                    raise ValueError("ONNX requires player 2 and 8/4 timing")
+                self.engine = self.executor.submit(OrtStep, checkpoint, self.batch, backend).result()
             else:
                 module = O59Step(self.model, self.cache, self.batch.layout, delay, replan).eval()
                 with torch.inference_mode():

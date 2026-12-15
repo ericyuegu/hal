@@ -35,7 +35,7 @@ from hal.sim.rollout import ObservationRow
 from hal.sim.rollout import Slot
 from hal.wire import ACTION_DIM
 
-Backend = Literal["cpu", "mps"]
+Backend = Literal["cpu", "mps", "ort", "dml", "cuda"]
 Append = Callable[[Tensor, tuple[Tensor, ...], Tensor, Tensor, Tensor], Tensor]
 
 

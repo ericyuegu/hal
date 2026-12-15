@@ -17,9 +17,11 @@ from tkinter import filedialog
 from tkinter import messagebox
 from tkinter import ttk
 
-import win32api
-import win32con
-import win32job
+if sys.platform == "win32":
+    import win32api
+    import win32con
+    import win32job
+
 
 from hal.play.settings import CHARACTERS
 from hal.play.settings import Settings
@@ -27,7 +29,18 @@ from hal.play.settings import load_settings
 from hal.play.settings import save_settings
 
 ROOT = Path(sys.executable).parent
-SLIPPI = ROOT / "Slippi" / "Slippi Dolphin.exe"
+WINDOWS = sys.platform == "win32"
+EMULATOR = "Slippi Dolphin.exe" if WINDOWS else "Slippi_Online-x86_64.AppImage"
+APPDATA = Path(os.environ["APPDATA"]) if WINDOWS else Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+SLIPPI = APPDATA / "Slippi Launcher" / "netplay" / EMULATOR
+ENGINES = {"ONNX CPU": "ort", "PyTorch CPU": "cpu"}
+if WINDOWS:
+    ENGINES["DirectML GPU (experimental)"] = "dml"
+else:
+    import onnxruntime
+
+    if "CUDAExecutionProvider" in onnxruntime.get_available_providers():
+        ENGINES["CUDA GPU (experimental)"] = "cuda"
 LABELS = {
     "CPTFALCON": "Captain Falcon",
     "POPO": "Ice Climbers",
@@ -66,6 +79,8 @@ def worker(folder: Path) -> None:
             from hal.play.games import run_games
             from hal.sim.session import SessionCanceled
 
+            choice = (folder / "engine.txt").read_text()
+            backend = ENGINES[choice]
             torch.set_num_threads(4)
             settings = load_settings(folder / "settings.json")
 
@@ -85,7 +100,7 @@ def worker(folder: Path) -> None:
                     stopped,
                     started,
                     seed=secrets.randbits(32),
-                    backend="cpu",
+                    backend=backend,
                 )
             except SessionCanceled:
                 if not stopped():
@@ -128,6 +143,9 @@ class Practice:
         self.character = ttk.Combobox(match, values=list(NAMES), state="readonly", width=38, font=("Segoe UI", 12))
         self.character.current(list(NAMES.values()).index(self.settings.character))
         self.character.pack(fill="x", pady=(6, 12))
+        self.engine = ttk.Combobox(match, values=list(ENGINES), state="readonly", width=38)
+        self.engine.current(0)
+        self.engine.pack(fill="x", pady=(0, 10))
         self.auto = tk.BooleanVar(value=True)
         tk.Checkbutton(
             match, text="Return to character select", variable=self.auto, bg="white", fg=INK, activebackground="white"
@@ -170,7 +188,10 @@ class Practice:
 
     def logs(self) -> None:
         self.home.mkdir(parents=True, exist_ok=True)
-        os.startfile(self.home)
+        if WINDOWS:
+            os.startfile(self.home)
+        else:
+            subprocess.Popen(["xdg-open", str(self.home)])
 
     def refresh(self) -> None:
         ready = True
@@ -183,7 +204,9 @@ class Practice:
     def choose(self, i: int) -> None:
         path = filedialog.askopenfilename(
             parent=self.root,
-            filetypes=[("Melee disc image", "*.iso *.gcm *.ciso")] if i else [("Slippi Dolphin", "*.exe")],
+            filetypes=[("Melee disc image", "*.iso *.gcm *.ciso")]
+            if i
+            else [("Slippi Dolphin", "*.exe" if WINDOWS else "*.AppImage")],
         )
         if not path:
             return
@@ -222,27 +245,34 @@ class Practice:
         self.folder = self.home / "matches" / (time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3))
         save_settings(self.folder / "settings.json", self.settings)
         self.revision = 0
-        self.job = win32job.CreateJobObject(None, f"HAL-{secrets.token_hex(16)}")
+        (self.folder / "engine.txt").write_text(self.engine.get())
         try:
-            info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
-            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, info)
-            self.process = subprocess.Popen([sys.executable, "--worker", str(self.folder)])
-            handle = win32api.OpenProcess(
-                win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, self.process.pid
-            )
-            try:
-                win32job.AssignProcessToJobObject(self.job, handle)
-            finally:
-                win32api.CloseHandle(handle)
+            if not WINDOWS:
+                self.process = subprocess.Popen([sys.executable, "--worker", str(self.folder)], start_new_session=True)
+            else:
+                self.job = win32job.CreateJobObject(None, f"HAL-{secrets.token_hex(16)}")
+                info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
+                info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                win32job.SetInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation, info)
+                self.process = subprocess.Popen([sys.executable, "--worker", str(self.folder)])
+                handle = win32api.OpenProcess(
+                    win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, self.process.pid
+                )
+                try:
+                    win32job.AssignProcessToJobObject(self.job, handle)
+                finally:
+                    win32api.CloseHandle(handle)
             (self.folder / "ready").touch()
         except Exception:
             if self.process is not None:
                 self.process.kill()
                 self.process.wait()
                 self.process = None
-            self.job.Close()
+            if self.job is not None:
+                self.job.Close()
+                self.job = None
             raise
+        self.engine.configure(state="disabled")
         self.go.pack_forget()
         self.end.pack(fill="x")
         for b in self.browse:
@@ -254,7 +284,9 @@ class Practice:
         assert self.process is not None
         code = self.process.poll()
         if code is not None:
-            self.job.Close()
+            if self.job is not None:
+                self.job.Close()
+                self.job = None
             self.process = None
             if self.closing:
                 self.root.destroy()
@@ -266,6 +298,7 @@ class Practice:
             self.stop_at = None
             self.waiting = False
             self.status.configure(text="Session ended.")
+            self.engine.configure(state="readonly")
             self.end.pack_forget()
             self.end.configure(state="normal")
             self.go.configure(text="Start practice")
@@ -277,7 +310,10 @@ class Practice:
         self.root.after(150, self.poll)
         if self.stop_at is not None:
             if time.monotonic() - self.stop_at > 5:
-                win32job.TerminateJobObject(self.job, 1)
+                if WINDOWS:
+                    win32job.TerminateJobObject(self.job, 1)
+                else:
+                    self.process.kill()
             return
         state = self.folder / "session-state.json"
         if not state.exists():
@@ -338,7 +374,12 @@ def main() -> None:
                 if load_settings(ui.file).character != "FALCO":
                     raise ValueError("Character selection was lost")
                 report.write_text("Checking controller and policy")
-                result = check_package(SLIPPI, Path(directory))
+                fixture = ROOT / "Slippi" / EMULATOR
+                result = check_package(
+                    fixture if fixture.exists() else SLIPPI,
+                    Path(directory),
+                    os.environ.get("HAL_CHECK_BACKEND", "ort"),
+                )
             report.write_text(json.dumps(result))
         except Exception:
             report.write_text(traceback.format_exc())
@@ -346,7 +387,7 @@ def main() -> None:
         return
     root = tk.Tk()
     try:
-        Practice(root, Path(os.environ["LOCALAPPDATA"]) / "HAL")
+        Practice(root, (Path(os.environ["LOCALAPPDATA"]) if WINDOWS else APPDATA) / "HAL")
         root.mainloop()
     except (ValueError, OSError) as error:
         messagebox.showerror("HAL", str(error))
