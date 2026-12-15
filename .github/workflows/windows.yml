@@ -26,5 +26,12 @@ jobs:
         run: python packaging/windows/stage.py
       - name: Load production 059 on CPU
         run: python -c "from hal.play.o59_checkpoint import load_o59;from pathlib import Path;print(load_o59(Path('hal/play/o59/o59.json')).checkpoint_sha256)"
+      - name: Check the controller and recorded frames from source
+        id: source
+        continue-on-error: true
+        run: python -c "import runpy; runpy.run_path('packaging/windows/check.py', run_name='__main__')"
       - name: Build and exercise the standalone app on Windows
         run: python packaging/windows/build.py
+      - name: Require the source check to pass too
+        if: steps.source.outcome == 'failure'
+        run: exit 1

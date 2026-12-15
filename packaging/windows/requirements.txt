@@ -6,6 +6,6 @@ boto3
 loguru
 tqdm
 pyenet-vladfi==1.3.20
-pyinstaller==6.16.0
+pyinstaller==6.22.3
 pyinstaller-hooks-contrib==2026.9
 vendor/melee-0.47.0+hal.realtime.1.tar.gz

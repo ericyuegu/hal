@@ -3,6 +3,8 @@
 import multiprocessing
 import os
 import sys
+import traceback
+from pathlib import Path
 
 if __name__ == "__main__":
     with open(os.devnull, "w") as sink:
@@ -11,6 +13,12 @@ if __name__ == "__main__":
         if sys.stderr is None:
             sys.stderr = sink
         multiprocessing.freeze_support()
-        from window import main
+        try:
+            from window import main
+        except Exception:
+            if len(sys.argv) == 3 and sys.argv[1] == "--check":
+                Path(sys.argv[2]).write_text(traceback.format_exc())
+                raise SystemExit(1) from None
+            raise
 
         main()

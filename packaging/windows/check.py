@@ -4,6 +4,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import torch
@@ -64,10 +65,6 @@ def check_policy(manifest: Path, fixture: Path) -> dict[str, str | float | int]:
         policy.close()
 
 
-if __name__ == "__main__":
-    print(json.dumps(check_policy(Path("hal/play/o59/o59.json"), Path("packaging/windows/frames.npz"))))
-
-
 def check_package(slippi: Path, folder: Path) -> dict[str, str | float | int]:
     import melee
     import win32file
@@ -116,3 +113,8 @@ def check_package(slippi: Path, folder: Path) -> dict[str, str | float | int]:
     result = check_policy(bundled_manifest("o59"), Path(__file__).with_name("frames.npz"))
     result.update(source_revision=source_revision(), controller="named pipe passed", slippi=version.version)
     return result
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as directory:
+        print(json.dumps(check_package(Path("Slippi/Slippi Dolphin.exe").resolve(strict=True), Path(directory))))
