@@ -131,12 +131,12 @@ struct PercentileField: View {
             .help(invalid ? "Enter a number from 0.1 to 0.999." : "Type u, then press Return. Range: 0.1 to 0.999.")
             .onAppear { text = String(format: "%.6g", value) }
             .onSubmit { commit() }
-            .onChange(of: editing) { focused in if !focused { commit() } }
-            .onChange(of: value) { next in
+            .onChange(of: editing) { _, focused in if !focused { commit() } }
+            .onChange(of: value) { _, next in
                 if (try? parsePercentile(text)) != next { text = String(format: "%.6g", next) }
                 invalid = false
             }
-            .onChange(of: resetToken) { _ in text = String(format: "%.6g", value); invalid = false }
+            .onChange(of: resetToken) { text = String(format: "%.6g", value); invalid = false }
             .onExitCommand { text = String(format: "%.6g", value); invalid = false; editing = false }
     }
 }
@@ -154,7 +154,7 @@ struct PlayWindow: View {
                     Text("CPU match").tag("cpu")
                     Text("Watch bots").tag("watch")
                 }.pickerStyle(.segmented).labelsHidden().disabled(controller.running)
-                    .onChange(of: controller.settings.mode) { mode in
+                    .onChange(of: controller.settings.mode) { _, mode in
                         if mode == "play" { controller.settings.uncapped = false }
                         if mode == "cpu" && controller.settings.player1_character == "SHEIK" { controller.settings.player1_character = "CPTFALCON" }
                     }
@@ -257,6 +257,6 @@ struct PlayWindow: View {
         }.padding(24).padding(.top, 8)
             .frame(width: 520).background(wash).foregroundColor(ink)
             .preferredColorScheme(.light).tint(accent)
-            .onChange(of: controller.settings) { _ in controller.settingsChanged() }
+            .onChange(of: controller.settings) { controller.settingsChanged() }
     }
 }
