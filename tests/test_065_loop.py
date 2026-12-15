@@ -1380,3 +1380,86 @@ def test_native_background_checkpoint_matches_synchronous_next_update(
         assert exp._compare_resume_updates(*updates).passed
     finally:
         shard.close()
+
+
+def _sync_worker(rank: int, root: Path) -> None:
+    from experiments.o65 import sync
+
+    torch.set_num_threads(1)
+    torch.distributed.init_process_group("gloo", init_method=(root / "rendezvous").as_uri(), world_size=2, rank=rank)
+    try:
+        # Different valid counts expose accidental averaging of local means.
+        values = torch.tensor([1.0, 3.0]) if rank == 0 else torch.tensor([7.0])
+        selected = torch.ones_like(values, dtype=torch.bool)
+        moments = sync.global_sum(exp.advantage_moments(values, selected))
+        stats = exp.advantage_statistics(moments)
+        torch.testing.assert_close(stats.mean, torch.tensor(11 / 3, dtype=torch.float64))
+        torch.testing.assert_close(stats.sigma, torch.tensor([1.0, 3.0, 7.0], dtype=torch.float64).std(unbiased=False))
+        weight = torch.nn.Parameter(torch.ones(1))
+        ((weight * values).square().sum() / stats.count.float()).backward()
+        sync.sum_gradients((weight,))
+        torch.testing.assert_close(weight.grad, torch.tensor([118 / 3]))
+        assert sync.step_count(3 + rank, torch.device("cpu")) == 4
+
+        def make() -> Any:
+            torch.manual_seed(21)
+            policy = ToyPolicy()
+            shards = tuple(FakeShard((i,), length=49 + rank * 33, timeout=True) for i in sync.shard_range(4, rank, 2))
+            engine = exp.RolloutEngine((shards,), policy, sampler(), {0: policy.frozen_copy()})
+            engine.initialize()
+            return exp.Trainer(
+                engine,
+                exp.TrainConfig(
+                    actor_optimizer="adam",
+                    actor_lr=0.03,
+                    critic_lr=0.01,
+                    critic_epochs=2,
+                    critic_warmup_updates=1,
+                    advantage_scale="batch",
+                    warmup_steps=0,
+                    windows_per_step=2,
+                    snapshot_interval=2,
+                    actor_only_kl=True,
+                    league_selection="latest",
+                    damage_reward=0.1,
+                ),
+            )
+
+        run = make()
+        sync.verify_replicas(run.policy.model, 0, 0)
+        run.run_update()
+        run.run_update()
+        sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
+        assert run.actor_steps > 0 and torch.count_nonzero(run.policy.model.logits) > 0
+        manifest = exp.save_checkpoint(run, root / f"rank-{rank}", PROVENANCE)
+        expected, _ = run.run_update()
+        sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
+        resumed = make()
+        exp.restore_checkpoint(resumed, manifest, PROVENANCE)
+        actual, _ = resumed.run_update()
+        assert_batch_equal(expected, actual)
+        for a, b in (
+            (run.policy.model, resumed.policy.model),
+            (run.actor_optimizer, resumed.actor_optimizer),
+            (run.critic_optimizer, resumed.critic_optimizer),
+        ):
+            torch.testing.assert_close(a.state_dict(), b.state_dict(), atol=0, rtol=0)
+        if rank == 1:
+            run.policy.model.logits.detach().add_(1)
+        with pytest.raises(ValueError, match="differ across PPO ranks"):
+            sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
+    finally:
+        torch.distributed.destroy_process_group()
+
+
+def test_synchronous_ppo_replica_update_and_resume(tmp_path: Path) -> None:
+    torch.multiprocessing.spawn(_sync_worker, (tmp_path,), nprocs=2)
+
+
+def test_sync_shard_coverage() -> None:
+    from experiments.o65 import sync
+
+    for size in (1, 2, 4):
+        assert [s for r in range(size) for s in sync.shard_range(16, r, size)] == list(range(16))
+    with pytest.raises(ValueError, match="same positive number"):
+        sync.shard_range(15, 0, 2)
