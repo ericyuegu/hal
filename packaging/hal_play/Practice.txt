@@ -1,14 +1,16 @@
 HAL for Apple silicon
 macOS 14 or later, Rosetta, a GameCube adapter and your own NTSC Melee 1.02 disc image
 
-1. Open HAL.dmg. Drag HAL into Applications. Eject the disk image.
+1. Install Slippi from https://slippi.gg/downloads and run its netplay app once.
+   Close Dolphin. Open HAL.dmg. Drag HAL into Applications. Eject the disk image.
 2. Open HAL from Applications. Install Rosetta if prompted.
    This test build is ad hoc signed. If macOS cannot verify the developer,
    check the download with the sender before using System Settings >
    Privacy & Security > Open Anyway for HAL.
    https://support.apple.com/en-us/102445
 3. Under Game files, choose your Melee ISO, CISO or GCM. HAL saves the path.
-   HAL includes Slippi Local. You can also choose the official Slippi Dolphin 3.6.4 app.
+   HAL finds Slippi Launcher’s netplay app. For a custom install, choose your trusted
+   Slippi Dolphin.app under Game files. Leave the playback app for viewing replays.
 4. Connect your controller to adapter port 1. Pick the bot character.
    Click Start practice. In Dolphin, choose your character, wait for the bot to
    select its fighter, then press Start on your controller. Choose your stage in Dolphin.
@@ -22,6 +24,3 @@ For a speed test without a controller, choose CPU match and enable Uncapped spee
 Start a match, wait at least 30 seconds after play begins, then click End session.
 Record the average fps, timing, Mac chip and macOS version. Logs & replays opens
 the local match folder. Check logs for personal paths and player IDs before sharing.
-
-Slippi Local is a modified Slippi Dolphin 3.6.4 for offline matches. Use the standard
-Slippi Launcher for online play. The included source archive covers Slippi Local.

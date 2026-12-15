@@ -27,6 +27,7 @@ from hal.play.runner import match_setup
 from hal.play.settings import Settings
 from hal.play.settings import load_settings
 from hal.play.settings import save_settings
+from hal.play.slippi import mac_slippi_build
 from hal.play.slippi import resolve_slippi
 from hal.sim.rollout import Slot
 
@@ -197,6 +198,35 @@ def test_slippi_app_bundle_with_spaces(tmp_path: Path) -> None:
     (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": executable.name}))
     assert resolve_slippi(app) == executable
     assert resolve_slippi(executable) == executable
+
+
+def test_mac_slippi_updates_in_place(tmp_path: Path) -> None:
+    import plistlib
+
+    contents = tmp_path / "Slippi Dolphin.app/Contents"
+    executable = contents / "MacOS/Slippi Dolphin"
+    executable.parent.mkdir(parents=True)
+    profile = contents / "Resources/Sys/GameSettings/GALE01r2.ini"
+    profile.parent.mkdir(parents=True)
+    profile.write_text("$Required: Slippi Recording")
+    info = {"CFBundleExecutable": executable.name, "CFBundleIdentifier": "com.project-slippi.dolphin"}
+    plist = contents / "Info.plist"
+    plist.write_bytes(plistlib.dumps(info))
+    executable.write_bytes(b"first")
+    executable.chmod(0o755)
+    first = mac_slippi_build(executable)
+    executable.write_bytes(b"updated")
+    assert mac_slippi_build(executable) != first
+    profile.write_text("$Required: Slippi Playback")
+    with pytest.raises(ValueError, match="netplay"):
+        mac_slippi_build(executable)
+    profile.unlink()
+    with pytest.raises(ValueError, match="netplay"):
+        mac_slippi_build(executable)
+    info["CFBundleIdentifier"] = "org.dolphin-emu.dolphin"
+    plist.write_bytes(plistlib.dumps(info))
+    with pytest.raises(ValueError, match="Slippi Dolphin"):
+        mac_slippi_build(executable)
 
 
 def test_mac_launch_uses_selected_executable_without_linux_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:

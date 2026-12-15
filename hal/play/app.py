@@ -48,6 +48,7 @@ def run_worker(settings_path: Path, manifest: Path, output: Path) -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda _sig, _frame: canceled.set())
     from hal.play.games import run_games
+    from hal.play.slippi import SlippiAppError
     from hal.sim.session import SessionCanceled
 
     def dolphin_started(pid: int) -> None:
@@ -72,6 +73,9 @@ def run_worker(settings_path: Path, manifest: Path, output: Path) -> None:
             dolphin_started,
             seed=secrets.randbits(32),
         )
+    except SlippiAppError as error:
+        (output / "slippi-error.txt").write_text(str(error), encoding="utf-8")
+        raise
     except SessionCanceled:
         if not canceled.is_set():
             raise

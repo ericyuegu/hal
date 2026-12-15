@@ -10,8 +10,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from hal.play.catalog import write_catalog
-from hal.play.slippi import LOCAL_SHA256
-from hal.play.slippi import resolve_slippi
 
 
 def disk_image(app: Path) -> None:
@@ -35,11 +33,6 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--assets", type=Path, required=True)
     assets = parser.parse_args().assets.resolve(strict=True)
-    slippi = assets / "Slippi Local.app"
-    with resolve_slippi(slippi).open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != LOCAL_SHA256:
-            raise ValueError("Unexpected Slippi Local executable")
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", slippi], check=True)
     write_catalog(root / "hal/play")
     subprocess.run(
         [sys.executable, "-m", "PyInstaller", "--noconfirm", str(root / "packaging/hal_play/HAL_Play.spec")],
@@ -47,9 +40,7 @@ def main() -> None:
         check=True,
     )
     app = root / "dist/HAL.app"
-    subprocess.run(["ditto", slippi, app / "Contents/Helpers" / slippi.name], check=True)
-    for item in ("Notices.txt", "Slippi Local source.tar.gz"):
-        shutil.copyfile(assets / item, app / "Contents/Resources" / item)
+    shutil.copyfile(assets / "Notices.txt", app / "Contents/Resources/Notices.txt")
     shutil.copyfile(Path(__file__).with_name("Practice.txt"), app / "Contents/Resources/Practice.txt")
     native = app / "Contents/MacOS/HAL"
     sources = sorted((root / "packaging/hal_play/native").glob("*.swift"))

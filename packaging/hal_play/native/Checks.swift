@@ -61,13 +61,17 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
     let controller = try MatchController(resources: resources, runtime: launcher, directory: root.appendingPathComponent("live settings"))
     try require(controller.settings.mode == "play" && !controller.settings.uncapped && controller.autoRematch, "practice defaults failed")
-    let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Slippi Local.app")
-    try require(controller.settings.slippi == helper.path, "fresh install did not select the embedded emulator")
-    let legacy = root.appendingPathComponent("HAL/Slippi Local.app")
-    let external = root.appendingPathComponent("Slippi Dolphin.app")
-    for app in [legacy, external] { try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true) }
-    try require(practiceEmulator(saved: legacy.path, helper: helper) == helper.path, "old HAL installation still selected")
-    try require(practiceEmulator(saved: external.path, helper: helper) == external.path, "custom emulator changed")
+    let installed = root.appendingPathComponent("netplay/Slippi Dolphin.app")
+    let external = root.appendingPathComponent("Custom/Slippi Dolphin.app")
+    try require(practiceEmulator(saved: "", installed: installed).isEmpty, "missing app marked ready")
+    for app in [installed, external] { try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true) }
+    try require(practiceEmulator(saved: "", installed: installed) == installed.path, "launcher install missed")
+    for old in ["HAL/Slippi Local.app", "HAL.app/Contents/Helpers/Slippi Local.app"] {
+        let legacy = root.appendingPathComponent(old)
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try require(practiceEmulator(saved: legacy.path, installed: installed) == installed.path, "old HAL still selected")
+    }
+    try require(practiceEmulator(saved: external.path, installed: installed) == external.path, "custom emulator changed")
     controller.autoRematch = false
     controller.settings.slippi = "/Applications/Slippi Dolphin.app"; controller.settings.iso = "/tmp/Melee game.ciso"
     func outputs() -> [URL] {

@@ -2,14 +2,15 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
-func practiceEmulator(saved: String, helper: URL) -> String {
+let launcherNetplay = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app")
+
+func practiceEmulator(saved: String, installed: URL) -> String {
     let previous = URL(fileURLWithPath: saved)
-    if saved.isEmpty || !FileManager.default.fileExists(atPath: saved) ||
-        (previous.lastPathComponent == "Slippi Local.app" &&
-         ["HAL", "Helpers"].contains(previous.deletingLastPathComponent().lastPathComponent)) {
-        return helper.path
-    }
-    return saved
+    let bundled = previous.lastPathComponent == "Slippi Local.app" &&
+        ["HAL", "Helpers"].contains(previous.deletingLastPathComponent().lastPathComponent)
+    if !saved.isEmpty && !bundled && FileManager.default.fileExists(atPath: saved) { return saved }
+    return FileManager.default.fileExists(atPath: installed.path) ? installed.path : ""
 }
 
 struct Choice: Codable, Identifiable {
@@ -162,11 +163,7 @@ final class MatchController: ObservableObject {
         catalog = try Catalog.load(resources)
         identityIDs = Dictionary(uniqueKeysWithValues: catalog.models.map { ($0.id, Set($0.identities.map(\.id))) })
         settings = try PlaySettings.load(directory.appendingPathComponent("settings.json"), catalog: catalog)
-        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Slippi Local.app")
-        guard FileManager.default.fileExists(atPath: helper.path) else {
-            throw CheckFailure(message: "Slippi Local is missing. Copy HAL from the disk image again.")
-        }
-        settings.slippi = practiceEmulator(saved: settings.slippi, helper: helper)
+        settings.slippi = practiceEmulator(saved: settings.slippi, installed: launcherNetplay)
     }
     var identitiesValid: Bool {
         guard let ids = identityIDs[settings.model] else { return false }
@@ -175,7 +172,7 @@ final class MatchController: ObservableObject {
     var ready: Bool { !settings.slippi.isEmpty && !settings.iso.isEmpty && identitiesValid }
     var readinessMessage: String {
         if !identitiesValid { return "Choose identities available in this model." }
-        return settings.slippi.isEmpty ? "Select Slippi Local under Game files." : "Select your Melee disc image under Game files."
+        return settings.slippi.isEmpty ? "Install Slippi Launcher or choose Slippi Dolphin." : "Select your Melee disc image under Game files."
     }
     var selectedPolicy: PolicyChoice { catalog.models.first(where: { $0.id == settings.model })! }
     func settingsChanged() {
@@ -220,7 +217,7 @@ final class MatchController: ObservableObject {
 
     func chooseFile(slippi: Bool) {
         let panel = NSOpenPanel()
-        if slippi { panel.directoryURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers") }
+        if slippi { panel.directoryURL = launcherNetplay.deletingLastPathComponent() }
         panel.title = slippi ? "Choose Slippi Dolphin" : "Choose your Melee disc image"
         panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
         panel.treatsFilePackagesAsDirectories = false
@@ -354,10 +351,11 @@ final class MatchController: ObservableObject {
         let code = worker.terminationStatus
         exerciseNote("Worker exited with code \(code)")
         let result = resultText()
+        let slippiError = output.flatMap { try? String(contentsOf: $0.appendingPathComponent("slippi-error.txt"), encoding: .utf8) }
         forceStop(); process = nil; output = nil; running = false; stopping = false; waiting = false
         try? log?.close(); log = nil; timer?.invalidate(); timer = nil
         failed = code != 0 && stoppedAt == nil
-        status = failed ? "The match stopped. Open logs for details." : (result ?? "Ready for another match")
+        status = failed ? (slippiError ?? "The match stopped. Open logs for details.") : (result ?? "Ready for another match")
         stoppedAt = nil
         let again = restarting; restarting = false
         if let onStopped { self.onStopped = nil; onStopped() }
