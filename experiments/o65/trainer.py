@@ -1046,7 +1046,8 @@ class Trainer:
                 batch = replay_batch(self.policy, table, rows, torch.zeros_like(rows, dtype=torch.bool))
                 self.policy.evaluate_values(batch)
             chunk = self.config.windows_per_step // self.config.actor_microbatches
-            rows = torch.zeros(chunk, 64, dtype=torch.long, device=self.policy.device)
+            slots = 32 if self.policy.four_frame_only else 64
+            rows = torch.zeros(chunk, slots, dtype=torch.long, device=self.policy.device)
             batch = replay_batch(self.policy, table, rows, torch.zeros_like(rows, dtype=torch.bool))
             positions = torch.arange(self.config.decisions_per_window, device=self.policy.device)[None].expand(
                 chunk, -1
@@ -1309,6 +1310,13 @@ class Trainer:
             owned_windows = torch.nonzero(learner_valid[rows].any(-1)).flatten()
             rows = rows[owned_windows]
             compact = torch.searchsorted(owned_windows, compact // 64) * 64 + compact % 64
+        if isinstance(policy, TransformerPolicy) and policy.four_frame_only:
+            # Rollouts start on a 128-frame boundary. Only even tick indices
+            # can be decisions, so the frozen reference needs half as many slots.
+            if bool((compact % 2).any()):
+                raise ValueError("four-frame rollout contains an off-cadence decision")
+            rows = rows[:, ::2]
+            compact = compact // 2
         windows = replay_batch(policy, table, rows, learner_valid[rows])
         placement = place_windows(
             windows,

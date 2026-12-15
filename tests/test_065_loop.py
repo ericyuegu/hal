@@ -1463,3 +1463,32 @@ def test_sync_shard_coverage() -> None:
         assert [s for r in range(size) for s in sync.shard_range(16, r, size)] == list(range(16))
     with pytest.raises(ValueError, match="same positive number"):
         sync.shard_range(15, 0, 2)
+
+
+def test_four_frame_schedule_skips_unused_decodes_and_reference_slots() -> None:
+    def make(compact: bool) -> Any:
+        prototype = transformer_trainer(decoder_precision="fp32")
+        sampling = sampler()
+        sampling.schedule = exp.ScheduleConfig((exp.DelayReplan(0, 4),), prototype.policy.model.head_offsets)
+        policy = exp.TransformerPolicy(
+            prototype.policy.model,
+            sampling.schedule if compact else prototype.policy.schedule,
+            prototype.policy.statistics,
+        )
+        engine = exp.RolloutEngine(
+            ((FakeShard((0,), length=67, timeout=True),),), policy, sampling, {0: policy.frozen_copy()}
+        )
+        engine.initialize()
+        return exp.Trainer(engine, prototype.config)
+
+    dense = make(False)
+    compact = make(True)
+    for _ in range(2):
+        old, _ = dense.run_update()
+        new, _ = compact.run_update()
+        assert old.windows.rows.shape[1] == 64 and new.windows.rows.shape[1] == 32
+        for name in ("selected", "advantages", "targets", "values", "kl"):
+            torch.testing.assert_close(getattr(old, name), getattr(new, name), rtol=0, atol=0)
+        torch.testing.assert_close(old.old.actions, new.old.actions, rtol=0, atol=0)
+        torch.testing.assert_close(old.reference.log_probs, new.reference.log_probs, rtol=0, atol=0)
+        torch.testing.assert_close(dense.policy.model.state_dict(), compact.policy.model.state_dict(), rtol=0, atol=0)

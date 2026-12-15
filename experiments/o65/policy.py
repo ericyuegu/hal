@@ -595,6 +595,7 @@ class TransformerPolicy:
         self.capture_count = 0
         self.model = model.eval()
         self.schedule = schedule
+        self.four_frame_only = all(c.replan == 4 for c in schedule.configurations)
         self.statistics = statistics
         for stat in statistics.values():
             if (
@@ -891,6 +892,10 @@ class TransformerPolicy:
                         tokens = self.model.context_tokens(context, observed)
                         hidden = forward_tokens_with_kv_cache(self.model, tokens, cache.cache)
                         cache.frames_in_block.add_(appended)
+                        # The cache consumes every observation. On a four-frame schedule
+                        # no player can commit a plan on the intervening two-frame tick.
+                        if count == 2 and self.four_frame_only:
+                            return
                         result = self._decode_tensors(
                             static[5],
                             static[6],
