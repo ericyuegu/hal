@@ -2,7 +2,7 @@
 
 [Current deployment status](status.md) records the exact deployed versions,
 image, host, asset hashes and activation checks. The current one-GPU host is in
-`us-west4-a`. This runbook describes the protocol-4 system.
+`us-east1-b`. This runbook describes the protocol-4 system.
 
 ## Architecture
 
@@ -202,8 +202,8 @@ the existing game-status files; it has no queue or cloud credentials.
 After committing overlay changes, deploy only the source and fonts:
 
 ```sh
-deploy/netplay/gce-overlay.sh hal-netplay-g4-1015-us-west4-a \
-  --project centering-star-502613-k3 --zone us-west4-a
+deploy/netplay/gce-overlay.sh hal-netplay-g4-1105-us-east1-b \
+  --project centering-star-502613-k3 --zone us-east1-b
 ```
 
 This uploads a small release, checks its imports, packaged assets, and stream schema against the installed runtime,

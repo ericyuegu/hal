@@ -1,6 +1,45 @@
 # Netplay deployment status
 
-Updated October 17, 2026. The live overlay and idle self-play are active.
+Updated November 19, 2026. Netplay and Twitch were stopped at the owner's request.
+Admissions are paused; the admin API confirms zero active or queued games and
+zero gameplay capacity. The runner, overlay, and display are inactive; the health
+unit is failed/inactive. No Docker containers or GPU compute processes remained.
+`systemctl poweroff` on `hal-netplay-g4-1105-us-east1-b` succeeded through SSH;
+a subsequent SSH connection timed out. The VM and disk were preserved.
+GCE API state could not be read because the
+operator credentials require reauthentication.
+
+## November 5 activation record
+
+Updated November 5, 2026 (November 6 UTC). Netplay and Twitch are active on
+`hal-netplay-g4-1105-us-east1-b`, zone `us-east1-b`, project
+`centering-star-502613-k3`. This is the only running VM in the project.
+Admissions are open with eight healthy slots. The preserved western hosts,
+training VMs, and evaluation VMs remain stopped.
+
+The runner and overlay use published release
+`c5e5b1c2743e5cf485de142e28c9214445c16d68`, image digest
+`sha256:441782d5e3dd7d911fea46ebe1e1ef1910a2b9146225686eecb38e1305d6d49d`.
+The new instance ID is `7573605540195006074`, address `34.138.100.150`.
+Its fresh boot image is `common-cu129-ubuntu-2404-nvidia-580-v20261029`;
+driver 580.178.04 and NVIDIA OpenGL/Vulkan checks passed. Policy and account
+hashes below are unchanged. The built-in eight-stream timing qualification
+passed before slots became ready.
+
+Final self-play measured 59.936 FPS, frame-interval p95 17.973 ms, and policy
+round-trip p95 7.218 ms. OBS output was active at 1920×1080, 60 FPS, with
+zero network drops, zero congestion, and no reconnect. Cumulative counters
+included five render skips and zero encoder skips after OS update recovery.
+The actual scene was checked. A host systemd drop-in selects the tested
+1920×1080 display mode before runner starts. No source or policy was deployed.
+See the [reactivation record](history/reactivation-2026-11-05.md).
+
+## October 17 acceptance record
+
+The following table and measurements describe the previous activation.
+Use the November host and image above for current operations.
+
+The live overlay and idle self-play were active.
 Eight human slots are healthy, both delay budgets qualified at p99 15.320 ms,
 and admissions are open. The existing Cloudflare human queue and stream lease
 remain in use; demos create no human reservations. A temporary internal budget
