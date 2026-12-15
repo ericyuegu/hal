@@ -142,6 +142,8 @@ def _spawn_parent_bound(command: object, *args: Any, **kwargs: Any) -> subproces
     if _PARENT_BOUND_DOLPHIN_BATCH:
         dolphin.insert(1, "-b")
     wrapped = [sys.executable, "-m", "hal.sim.pdeathsig_exec", *dolphin] if sys.platform == "linux" else dolphin
+    if sys.platform == "win32":
+        return _PARENT_BOUND_POPEN_ORIGINAL(wrapped, *args, **kwargs)
     if kwargs.get("start_new_session", True) is not True:
         raise ValueError("parent-bound Dolphin processes require a new session")
     kwargs["start_new_session"] = True
@@ -390,6 +392,8 @@ def known_dolphin_version(version: melee.console.DolphinVersion | None) -> Itera
 
 
 def _signal_dolphin_group(process: subprocess.Popen[Any], signal_number: signal.Signals) -> bool:
+    if sys.platform == "win32":
+        return False
     pid = getattr(process, "pid", None)
     if not isinstance(pid, int) or pid <= 0:
         return False
@@ -411,7 +415,7 @@ def kill_dolphin(console: melee.Console | None) -> None:
     if process is None:
         return
     try:
-        group_signaled = _signal_dolphin_group(process, signal.SIGKILL)
+        group_signaled = sys.platform != "win32" and _signal_dolphin_group(process, signal.SIGKILL)
         if process.poll() is None:
             if not group_signaled:
                 process.kill()

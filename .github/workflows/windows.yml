@@ -45,3 +45,5 @@ jobs:
               z.extractall("Slippi")
       - name: Load production 059 on CPU
         run: python -c "from hal.play.o59_checkpoint import load_o59;from pathlib import Path;print(load_o59(Path('hal/play/o59/o59.json')).checkpoint_sha256)"
+      - name: Build and exercise the standalone app on Windows
+        run: python packaging/windows/build.py

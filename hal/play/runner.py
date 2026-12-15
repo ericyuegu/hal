@@ -198,7 +198,7 @@ def run_match(
     frames, policy_seconds, step_seconds = 0, 0.0, 0.0
     frame_seconds: list[float] = []
     with torch.inference_mode(), ExitStack() as cleanup:
-        torch.set_num_threads(1)
+        torch.set_num_threads(4 if backend == "cpu" and sys.platform == "win32" else 1)
         policy: O59Policy | LocalPolicy
         if o59_session is not None and o59_session.policy is not None:
             policy = o59_session.policy

@@ -1,0 +1,65 @@
+"""Freeze HAL with the staged Windows dependencies and run the offline check outside the checkout."""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+
+def main() -> None:
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    build = Path("build")
+    build.mkdir(exist_ok=True)
+    metadata = build / "build-info.json"
+    metadata.write_text(json.dumps({"format": "hal.play.build.v1", "source_revision": commit}))
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "--noconfirm",
+            "--windowed",
+            "--onedir",
+            "--name",
+            "HAL",
+            "--paths",
+            ".",
+            "--collect-data",
+            "melee",
+            "--add-data",
+            "hal/play/o59:hal/play/o59",
+            "--add-data",
+            "build/build-info.json:hal/play",
+            "--add-data",
+            "packaging/windows/frames.npz:.",
+            "--exclude-module",
+            "hal.play.apple",
+            "--exclude-module",
+            "pytest",
+            "--exclude-module",
+            "matplotlib",
+            "--exclude-module",
+            "IPython",
+            "packaging/windows/entry.py",
+        ],
+        check=True,
+    )
+    folder = Path("dist/HAL")
+    shutil.copytree("Slippi", folder / "Slippi")
+    shutil.copy("Notices.txt", folder)
+    with TemporaryDirectory(prefix="HAL practice test ") as temp:
+        copy = Path(temp) / "HAL"
+        shutil.copytree(folder, copy)
+        report = Path(temp) / "result.json"
+        task = subprocess.run([str(copy / "HAL.exe"), "--check", str(report)], cwd=temp, timeout=360, check=False)
+        print(report.read_text() if report.exists() else "No report from HAL.exe", flush=True)
+        task.check_returncode()
+        result = json.loads(report.read_text())
+        if result["source_revision"] != commit:
+            raise ValueError("Wrong revision in Windows package")
+
+
+if __name__ == "__main__":
+    main()

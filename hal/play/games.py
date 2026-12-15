@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from hal.controller import NEUTRAL_CONTROLLER_ACTION
+from hal.play.inference import Backend
 from hal.play.runner import O59Session
 from hal.play.runner import create_session
 from hal.play.runner import run_match
@@ -83,6 +84,7 @@ def run_games(
     on_dolphin_started: Callable[[int], None],
     *,
     seed: int,
+    backend: Backend = "mps",
 ) -> None:
     with ExitStack() as cleanup:
         session = cleanup.enter_context(create_session(settings, output, canceled, on_dolphin_started))
@@ -101,6 +103,7 @@ def run_games(
                 canceled,
                 on_dolphin_started,
                 seed=(seed + game - 1) % (2**32),
+                backend=backend,
                 control_path=output / "conditioning.json",
                 session=session,
                 resume=game > 1,
