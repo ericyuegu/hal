@@ -1,5 +1,16 @@
 import SwiftUI
 
+private extension View {
+    // Swift 5.8 with the macOS 13.3 SDK lacks the two-argument change handler.
+    func whenChanged<Value: Equatable>(_ value: Value, perform action: @escaping (Value) -> Void) -> some View {
+        #if compiler(>=5.9)
+        onChange(of: value) { _, next in action(next) }
+        #else
+        onChange(of: value, perform: action)
+        #endif
+    }
+}
+
 private let ink = Color(red: 13/255, green: 16/255, blue: 19/255)
 private let panel = Color.white
 private let wash = Color(red: 242/255, green: 244/255, blue: 245/255)
@@ -131,12 +142,12 @@ struct PercentileField: View {
             .help(invalid ? "Enter a number from 0.1 to 0.999." : "Type u, then press Return. Range: 0.1 to 0.999.")
             .onAppear { text = String(format: "%.6g", value) }
             .onSubmit { commit() }
-            .onChange(of: editing) { _, focused in if !focused { commit() } }
-            .onChange(of: value) { _, next in
+            .whenChanged(editing) { focused in if !focused { commit() } }
+            .whenChanged(value) { next in
                 if (try? parsePercentile(text)) != next { text = String(format: "%.6g", next) }
                 invalid = false
             }
-            .onChange(of: resetToken) { text = String(format: "%.6g", value); invalid = false }
+            .whenChanged(resetToken) { _ in text = String(format: "%.6g", value); invalid = false }
             .onExitCommand { text = String(format: "%.6g", value); invalid = false; editing = false }
     }
 }
@@ -154,7 +165,7 @@ struct PlayWindow: View {
                     Text("CPU match").tag("cpu")
                     Text("Watch bots").tag("watch")
                 }.pickerStyle(.segmented).labelsHidden().disabled(controller.running)
-                    .onChange(of: controller.settings.mode) { _, mode in
+                    .whenChanged(controller.settings.mode) { mode in
                         if mode == "play" { controller.settings.uncapped = false }
                         if mode == "cpu" && controller.settings.player1_character == "SHEIK" { controller.settings.player1_character = "CPTFALCON" }
                     }
@@ -266,6 +277,6 @@ struct PlayWindow: View {
         }.padding(24).padding(.top, 8)
             .frame(width: 520).background(wash).foregroundColor(ink)
             .preferredColorScheme(.light).tint(accent)
-            .onChange(of: controller.settings) { controller.settingsChanged() }
+            .whenChanged(controller.settings) { _ in controller.settingsChanged() }
     }
 }
