@@ -63,19 +63,20 @@ enum SettingsError: LocalizedError {
     var errorDescription: String? { "HAL Play settings or bundled models are invalid." }
 }
 struct PlaySettings: Codable, Equatable {
-    var version = 5
+    var version = 6
+    var uncapped = true
     var slippi = ""
     var iso = ""
-    var mode = "play"
+    var mode = "cpu"
     var character = "FOX"
-    var player1_character = "FOX"
+    var player1_character = "CPTFALCON"
     var player1_sd_stocks = 0
     var player2_sd_stocks = 0
     var stage = "BATTLEFIELD"
-    var model = "o65"
+    var model = "o59"
     var lambda_value = 1.0
     var percentile = 0.95
-    var o59_timing = "6/3"
+    var o59_timing = "3/3"
     var player1_identity = "masked"
     var player2_identity = "masked"
 
@@ -91,19 +92,20 @@ struct PlaySettings: Codable, Equatable {
         let v3 = v2.union(["player1_character", "player1_sd_stocks", "player2_sd_stocks"])
         let v4 = v3.union(["o59_timing"])
         let v5 = v4.union(["player1_identity", "player2_identity"])
-        guard (1...5).contains(version), Set(raw.keys) == [fields, v2, v3, v4, v5][version - 1] else { throw SettingsError.invalid }
+        guard (1...6).contains(version), Set(raw.keys) == [fields, v2, v3, v4, v5, v5.union(["uncapped"])][version - 1] else { throw SettingsError.invalid }
         if version < 2 { raw["model"] = "o65"; raw["lambda_value"] = 1.0; raw["percentile"] = 0.95 }
         if version < 3 { raw["player1_character"] = raw["character"]; raw["player1_sd_stocks"] = 0; raw["player2_sd_stocks"] = 0 }
         if version < 4 { raw["o59_timing"] = "6/3" }
         if version < 5 { raw["player1_identity"] = "masked"; raw["player2_identity"] = "masked" }
-        raw["version"] = 5
+        if version < 6 { raw["uncapped"] = false }
+        raw["version"] = 6
         let settings = try JSONDecoder().decode(PlaySettings.self, from: JSONSerialization.data(withJSONObject: raw))
         guard settings.lambda_value.isFinite, (0.01...100).contains(settings.lambda_value),
               settings.percentile.isFinite, (0.1...0.999).contains(settings.percentile),
               (0...4).contains(settings.player1_sd_stocks), (0...4).contains(settings.player2_sd_stocks),
-              ["4/2", "6/3"].contains(settings.o59_timing),
+              ["2/1", "2/2", "3/3", "4/2", "6/3", "8/4"].contains(settings.o59_timing),
               validIdentitySelection(settings.player1_identity), validIdentitySelection(settings.player2_identity),
-              ["play", "watch"].contains(settings.mode),
+              ["play", "watch", "cpu"].contains(settings.mode),
               catalog.characters.contains(where: { $0.id == settings.character }),
               catalog.characters.contains(where: { $0.id == settings.player1_character }),
               catalog.stages.contains(where: { $0.id == settings.stage }),
@@ -149,16 +151,19 @@ final class MatchController: ObservableObject {
         catalog = try Catalog.load(resources)
         identityIDs = Dictionary(uniqueKeysWithValues: catalog.models.map { ($0.id, Set($0.identities.map(\.id))) })
         settings = try PlaySettings.load(directory.appendingPathComponent("settings.json"), catalog: catalog)
+        let local = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Slippi Local.app")
+        if settings.slippi.isEmpty && FileManager.default.fileExists(atPath: local.path) { settings.slippi = local.path }
         let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app")
         if settings.slippi.isEmpty && FileManager.default.fileExists(atPath: installed.path) { settings.slippi = installed.path }
     }
     var identitiesValid: Bool {
         guard let ids = identityIDs[settings.model] else { return false }
-        return ids.contains(settings.player2_identity) && (settings.mode == "play" || ids.contains(settings.player1_identity))
+        return ids.contains(settings.player2_identity) && (settings.mode != "watch" || ids.contains(settings.player1_identity))
     }
     var ready: Bool { !settings.slippi.isEmpty && !settings.iso.isEmpty && identitiesValid }
     var readinessMessage: String {
-        identitiesValid ? "Choose your game files to continue" : "Choose identities available in this model."
+        if !identitiesValid { return "Choose identities available in this model." }
+        return settings.slippi.isEmpty ? "Select Slippi Local under Game files." : "Select your Melee disc image under Game files."
     }
     var selectedPolicy: PolicyChoice { catalog.models.first(where: { $0.id == settings.model })! }
     func settingsChanged() {
@@ -299,6 +304,14 @@ final class MatchController: ObservableObject {
         if worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
     }
     private func updateStatus(_ value: String) { if status != value { status = value } }
+    private func resultText() -> String? {
+        guard let output else { return nil }
+        let folder = completedGame <= 1 ? output : output.appendingPathComponent(String(format: "games/%04d", completedGame))
+        struct Metrics: Decodable { let fps: Double; let frames: Int }
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("metrics.json")),
+              let result = try? JSONDecoder().decode(Metrics.self, from: data), result.frames > 0 else { return nil }
+        return String(format: "%.1f fps average over %d frames", result.fps, result.frames)
+    }
     func poll() {
         guard let worker = process else { return }
         if worker.isRunning {
@@ -309,8 +322,11 @@ final class MatchController: ObservableObject {
                    let state = try? JSONDecoder().decode(State.self, from: data), state.version == 1 {
                     completedGame = state.game
                     let nextWaiting = state.state == "waiting" && state.game > requestedGame
-                    if waiting != nextWaiting { waiting = nextWaiting }
-                    if waiting { updateStatus("Game finished. Choose characters and stage, then start another."); return }
+                    if waiting != nextWaiting {
+                        waiting = nextWaiting
+                        if waiting { updateStatus(resultText() ?? "Game finished. Choose the next matchup.") }
+                    }
+                    if waiting { return }
                 }
                 if status == "Watching bots" || status == "Match in progress" { return }
                 let replays = (try? FileManager.default.contentsOfDirectory(atPath: output.appendingPathComponent("replays").path)) ?? []
@@ -321,10 +337,11 @@ final class MatchController: ObservableObject {
         }
         let code = worker.terminationStatus
         exerciseNote("Worker exited with code \(code)")
+        let result = resultText()
         forceStop(); process = nil; output = nil; running = false; stopping = false; waiting = false
         try? log?.close(); log = nil; timer?.invalidate(); timer = nil
         failed = code != 0 && stoppedAt == nil
-        status = failed ? "The match stopped. Open logs for details." : "Ready for another match"
+        status = failed ? "The match stopped. Open logs for details." : (result ?? "Ready for another match")
         stoppedAt = nil
         let again = restarting; restarting = false
         if let onStopped { self.onStopped = nil; onStopped() }

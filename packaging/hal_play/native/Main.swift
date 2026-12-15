@@ -63,7 +63,7 @@ enum Entry {
             }
             let exercising = args.count == 4 && args[1] == "--exercise"
             let directory = exercising ? URL(fileURLWithPath: args[2]) : checking ? URL(fileURLWithPath: args[2]).deletingLastPathComponent().appendingPathComponent("settings") :
-                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/HAL Play")
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/HAL Play 120")
             let controller = try MatchController(resources: resources, runtime: runtime, directory: directory)
             AppDelegate.controller = controller
             if args.count == 3 && args[1] == "--preview" {

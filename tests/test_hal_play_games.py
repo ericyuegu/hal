@@ -18,9 +18,11 @@ from hal.sim.session import PlayerSetup
 from hal.sim.session import Session
 
 
-@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6])
 def test_settings_migrate_both_characters(tmp_path: Path, version: int) -> None:
     raw = asdict(Settings(character="FALCO", player1_character="MARTH"))
+    if version < 6:
+        raw.pop("uncapped")
     if version < 5:
         raw.pop("player1_identity")
         raw.pop("player2_identity")
@@ -40,7 +42,7 @@ def test_settings_migrate_both_characters(tmp_path: Path, version: int) -> None:
     assert settings.player1_character == ("MARTH" if version >= 3 else "FALCO")
     save_settings(path, settings)
     assert load_settings(path) == settings
-    assert json.loads(path.read_text())["version"] == 5
+    assert json.loads(path.read_text())["version"] == 6
 
 
 def test_watch_characters_are_independent() -> None:
@@ -172,3 +174,17 @@ def test_handicap_releases_each_bot_after_its_stock_target() -> None:
 def test_handicap_rejects_invalid_saved_counts(value: int) -> None:
     with pytest.raises(ValueError):
         Settings(player2_sd_stocks=value)
+
+
+def test_uncapped_cpu_match(tmp_path: Path) -> None:
+    settings = Settings(mode="cpu", model="o59", o59_timing="3/3", uncapped=True, player1_character="MARTH")
+    path = tmp_path / "settings.json"
+    save_settings(path, settings)
+    assert load_settings(path) == settings
+    matchup, ports = match_setup(settings)
+    assert ports == (2,)
+    assert matchup.players[0].cpu_level == 9
+    assert matchup.players[0].character == melee.Character.MARTH
+    assert not matchup.players[0].uses_adapter
+    with pytest.raises(ValueError, match="boolean"):
+        Settings(uncapped=1)

@@ -14,7 +14,7 @@ struct ActionStyle: ButtonStyle {
         configuration.label.font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 18).frame(height: 42)
             .foregroundColor(prominent ? .white : ink)
-            .background((prominent ? accent : wash).opacity(configuration.isPressed ? 0.7 : 1))
+            .background((prominent ? accent : panel).opacity(configuration.isPressed ? 0.7 : 1))
             .clipShape(RoundedRectangle(cornerRadius: 11))
             .contentShape(RoundedRectangle(cornerRadius: 11)).opacity(enabled ? 1 : 0.35)
     }
@@ -23,10 +23,10 @@ struct Card<Content: View>: View {
     let title: String
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 13) {
             Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(1.6).foregroundColor(muted)
             content
-        }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
             .background(panel).clipShape(RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(line, lineWidth: 1))
     }
@@ -39,7 +39,7 @@ struct ModeCard: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 Image(systemName: icon).font(.system(size: 22, weight: .medium)).foregroundColor(selected ? accent : muted)
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 5) {
@@ -49,7 +49,7 @@ struct ModeCard: View {
                 Spacer(minLength: 0)
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 16)).foregroundColor(selected ? accent : muted.opacity(0.4))
-            }.padding(18).frame(maxWidth: .infinity, minHeight: 48)
+            }.padding(14).frame(maxWidth: .infinity, minHeight: 48)
                 .background(selected ? accent.opacity(0.07) : wash)
                 .clipShape(RoundedRectangle(cornerRadius: 14))
                 .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? accent.opacity(0.7) : line, lineWidth: 1))
@@ -171,7 +171,7 @@ struct PlayWindow: View {
     @State private var advanced = false
     @State private var resetToken = 0
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 13).fill(accent)
@@ -179,17 +179,18 @@ struct PlayWindow: View {
                 }.frame(width: 50, height: 50)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("HAL Play").font(.system(size: 29, weight: .semibold)).tracking(-0.9)
-                    Text("Super Smash Bros. Melee").font(.system(size: 12)).foregroundColor(muted)
+                    Text("Melee   /   Local matches").font(.system(size: 12)).foregroundColor(muted)
                 }
                 Spacer()
                 HStack(spacing: 6) {
                     Circle().fill(Color(red: 0.4, green: 0.78, blue: 0.6)).frame(width: 5, height: 5)
-                    Text("LOCAL PLAY").font(.system(size: 9, weight: .semibold)).tracking(1.3).foregroundColor(muted)
+                    Text(controller.settings.uncapped ? "UNCAPPED" : "REAL TIME").font(.system(size: 9, weight: .semibold)).tracking(1.3).foregroundColor(muted)
                 }.padding(.horizontal, 12).padding(.vertical, 8).background(wash).clipShape(Capsule())
             }.padding(.top, 5)
             HStack(spacing: 12) {
-                ModeCard(title: "Play against bot", detail: "Adapter on port 1", icon: "gamecontroller", selected: controller.settings.mode == "play") { controller.settings.mode = "play" }
-                ModeCard(title: "Watch bots", detail: "Let them play", icon: "play.rectangle", selected: controller.settings.mode == "watch") { controller.settings.mode = "watch" }
+                ModeCard(title: "Play HAL", detail: "Adapter on port 1", icon: "gamecontroller", selected: controller.settings.mode == "play") { controller.settings.mode = "play"; controller.settings.uncapped = false }
+                ModeCard(title: "CPU match", detail: "Bot vs. level 9", icon: "cpu", selected: controller.settings.mode == "cpu") { controller.settings.mode = "cpu" }
+                ModeCard(title: "Watch bots", detail: "HAL vs. HAL", icon: "play.rectangle", selected: controller.settings.mode == "watch") { controller.settings.mode = "watch" }
             }.disabled(controller.running)
             ScrollView {
             HStack(alignment: .top, spacing: 16) {
@@ -198,11 +199,18 @@ struct PlayWindow: View {
                     SelectRow(label: "Model", value: $controller.settings.model,
                               choices: controller.catalog.models.map { Choice(id: $0.id, title: $0.title, detail: $0.detail) }).disabled(controller.running)
                     if controller.settings.model == "o59" {
-                        SelectRow(label: "059 timing (delay / replan frames)", value: $controller.settings.o59_timing,
-                                  choices: [Choice(id: "4/2", title: "D = 4, R = 2"), Choice(id: "6/3", title: "D = 6, R = 3")]).disabled(controller.running)
+                        SelectRow(label: "Delay / replan interval (frames)", value: $controller.settings.o59_timing,
+                                  choices: ["2/1", "2/2", "3/3", "4/2", "6/3", "8/4"].map { Choice(id: $0, title: $0) }).disabled(controller.running)
                     }
-                    if controller.settings.mode == "watch" {
-                        SelectRow(label: "Player 1", value: $controller.settings.player1_character, choices: controller.catalog.characters)
+                    Toggle(isOn: $controller.settings.uncapped) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Uncapped speed").font(.system(size: 13, weight: .semibold))
+                            Text(controller.settings.uncapped ? "Native resolution, audio muted" : "Normal game speed")
+                                .font(.system(size: 11)).foregroundColor(muted)
+                        }
+                    }.toggleStyle(.switch).disabled(controller.running)
+                    if controller.settings.mode != "play" {
+                        SelectRow(label: controller.settings.mode == "cpu" ? "CPU character" : "Player 1", value: $controller.settings.player1_character, choices: controller.catalog.characters)
                     }
                     SelectRow(label: controller.settings.mode == "watch" ? "Player 2" : "Bot character", value: $controller.settings.character, choices: controller.catalog.characters)
                     SelectRow(label: "Stage", value: $controller.settings.stage, choices: controller.catalog.stages)
@@ -222,7 +230,7 @@ struct PlayWindow: View {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: controller.settings.mode == "play" ? "cable.connector" : "person.2")
                         .font(.system(size: 14)).foregroundColor(accent.opacity(0.85)).frame(width: 20)
-                    Text(controller.settings.mode == "play" ? "Choose your character in Dolphin. Your adapter controls port 1." : "Each bot samples its own actions from the selected model.")
+                    Text(controller.settings.mode == "play" ? "Choose your character in Dolphin. Your adapter controls port 1." : controller.settings.mode == "cpu" ? "HAL plays a level 9 CPU on port 1." : "Each bot samples its own actions from the selected model.")
                         .font(.system(size: 12)).foregroundColor(muted).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
                 }.padding(.horizontal, 10).padding(.top, 3)
                 }
@@ -232,7 +240,7 @@ struct PlayWindow: View {
                         Rectangle().fill(line).frame(height: 1)
                         FileRow(title: "Melee disc image", path: controller.settings.iso, icon: "opticaldisc") { controller.chooseFile(slippi: false) }
                     }.disabled(controller.running)
-                    Card(title: "Conditioning") {
+                    Card(title: "Bot settings") {
                         VStack(spacing: 8) {
                             HStack {
                                 Text("u").font(.system(size: 12, weight: .semibold))
@@ -244,6 +252,7 @@ struct PlayWindow: View {
                                 .accessibilityLabel("Return percentile u")
                                 .help("Adjust during play. Newly planned actions use the updated value.")
                         }
+                        if controller.settings.model == "o65" {
                         VStack(spacing: 8) {
                             HStack {
                                 Text("λ").font(.system(size: 12, weight: .semibold))
@@ -256,9 +265,10 @@ struct PlayWindow: View {
                                                   set: { controller.settings.lambda_value = pow(10, $0) }), in: -2...2, step: 0.01)
                                 .tint(accent).accessibilityLabel("Lambda, logarithmic scale")
                                 .help("0.01 to 100, on a logarithmic scale. Available with O65.")
-                        }.disabled(controller.settings.model != "o65").opacity(controller.settings.model != "o65" ? 0.4 : 1)
+                        }
+                        }
                         HStack {
-                            Text(controller.settings.model != "o65" ? "Lambda is available with O65." : "Adjust while the match runs.")
+                            Text("Adjust while the match runs.")
                                 .font(.system(size: 10)).foregroundColor(muted)
                             Spacer()
                             Button("Reset") { controller.settings.percentile = 0.95; controller.settings.lambda_value = 1.0; resetToken += 1 }
@@ -279,11 +289,11 @@ struct PlayWindow: View {
             Rectangle().fill(line).frame(height: 1)
             HStack(spacing: 8) {
                 if controller.running { ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 12) }
-                else { Circle().fill(controller.failed ? accent : muted).frame(width: 6, height: 6) }
+                else { Circle().fill(controller.failed ? .red : muted).frame(width: 6, height: 6) }
                 Text(!controller.ready && !controller.running ? controller.readinessMessage : controller.status)
-                    .font(.system(size: 12)).foregroundColor(controller.failed ? accent : muted).lineLimit(2)
+                    .font(.system(size: 12)).foregroundColor(controller.failed ? .red : muted).lineLimit(2)
                 Spacer()
-            }.frame(height: 18)
+            }.frame(minHeight: 18)
             HStack(spacing: 10) {
                 Button { controller.openLogs() } label: { Label("Logs & replays", systemImage: "folder") }
                     .buttonStyle(.plain).font(.system(size: 11)).foregroundColor(muted)
@@ -295,8 +305,8 @@ struct PlayWindow: View {
                 }.buttonStyle(ActionStyle(prominent: true)).disabled(!controller.ready || (controller.running && !controller.waiting)).keyboardShortcut(.return, modifiers: .command)
             }
         }.padding(24)
-            .frame(minWidth: 640, idealWidth: 760, maxWidth: .infinity, minHeight: 600, idealHeight: 820, maxHeight: .infinity)
-            .background(panel).foregroundColor(ink)
+            .frame(minWidth: 720, idealWidth: 800, maxWidth: .infinity, minHeight: 600, idealHeight: 850, maxHeight: .infinity)
+            .background(wash).foregroundColor(ink)
             .preferredColorScheme(.light).tint(accent)
             .onChange(of: controller.settings) { _ in controller.settingsChanged() }
     }

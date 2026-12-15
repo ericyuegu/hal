@@ -1,4 +1,4 @@
-"""Validate the official Slippi 3.6.4 executable for local Mac matches."""
+"""Validate the tested Slippi 3.6.4 executable for local Mac matches."""
 
 import hashlib
 import platform
@@ -13,6 +13,7 @@ from hal.sim.netplay import tested_dolphin_version
 
 MAC_DMG_SHA256 = "f9732bc93370f74dc4dd52194a5182018b4272b1dfbb4cb001a972b9b89ae82f"
 MAC_EXECUTABLE_SHA256 = "854605a2db08be12b5300f27980772349a3107ebcc243cc82cfd71c5d48eae8b"
+LOCAL_SHA256 = "83bae24e41f95574441eceef53d5879595d4c1bfa8f78a4c2ecd966e4668788b"
 MAC_RELEASE = "https://github.com/project-slippi/Ishiiruka/releases/tag/v3.6.4"
 
 
@@ -35,8 +36,10 @@ def local_dolphin_version(executable: Path) -> melee.console.DolphinVersion:
         return tested_dolphin_version(str(executable))
     with executable.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    if digest != MAC_EXECUTABLE_SHA256:
-        raise ValueError(f"unsupported local Slippi executable (sha256 {digest}); select the official 3.6.4 Mac app")
+    if digest not in (MAC_EXECUTABLE_SHA256, LOCAL_SHA256):
+        raise ValueError(
+            f"unsupported local Slippi executable (sha256 {digest}); select Slippi Local or official Slippi 3.6.4"
+        )
     # The official 3.6.4 Mac release contains an Intel executable.
     if platform.machine() == "arm64":
         result = subprocess.run(["/usr/bin/arch", "-x86_64", "/usr/bin/true"], capture_output=True, check=False)

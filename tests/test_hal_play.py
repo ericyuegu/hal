@@ -362,3 +362,13 @@ def test_packaged_build_revision_is_validated(tmp_path: Path, monkeypatch: pytes
         metadata.write_text(json.dumps(invalid))
         with pytest.raises(ValueError):
             build_info.source_revision()
+
+
+def test_local_game_speed_preserves_gecko_codes(tmp_path: Path) -> None:
+    game = tmp_path / "GALE01r2.ini"
+    codes = "[Gecko]\n$Example 100%\n01234567 00000000\n01234567 00000000\n"
+    game.write_text(codes)
+    session_module.set_unlimited_game_speed(game)
+    assert game.read_text() == codes + "\n[Core]\nEmulationSpeed = 0.0\n"
+    with pytest.raises(ValueError, match="Core section"):
+        session_module.set_unlimited_game_speed(game)

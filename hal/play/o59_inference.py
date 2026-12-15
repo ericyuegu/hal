@@ -1,10 +1,11 @@
-"""Batch local 059 observations, retain MPS history, sample delayed controllers."""
+"""Batch local 059 observations, retain transformer history, sample delayed controllers."""
 
 import copy
 from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -33,6 +34,9 @@ from hal.sim.native import OBSERVATION_FIELDS
 from hal.sim.rollout import ObservationRow
 from hal.sim.rollout import Slot
 from hal.wire import ACTION_DIM
+
+if TYPE_CHECKING:
+    from hal.play.apple import AppleStep
 
 
 class ScalarConditioner(ReturnConditioner):
@@ -122,8 +126,8 @@ class O59Policy:
     ) -> None:
         if torch.__version__.split("+", 1)[0] != "2.11.0":
             raise RuntimeError("059 tracing requires tested PyTorch 2.11.0")
-        if (delay, replan) not in ((4, 2), (6, 3)):
-            raise ValueError("059 supports D=4/R=2 or D=6/R=3")
+        if (delay, replan) not in ((2, 1), (2, 2), (3, 3), (4, 2), (6, 3), (8, 4)):
+            raise ValueError("unsupported 059 timing")
         if not ports or len(set(ports)) != len(ports) or any(type(p) is not int or p not in (1, 2) for p in ports):
             raise ValueError("059 requires distinct ports from 1 and 2")
         if backend not in ("cpu", "mps") or (backend == "mps" and not torch.backends.mps.is_available()):
@@ -133,7 +137,8 @@ class O59Policy:
         self.ports, self.seed, self.delay, self.replan = ports, seed, delay, replan
         self.player_ids = validate_player_ids(player_ids, ports, checkpoint.model.cfg.player_vocab_size)
         self.checkpoint = checkpoint
-        self.device = torch.device(backend)
+        self.backend = backend
+        self.device = torch.device("cpu")
         self.model = checkpoint.model.to(self.device).eval()
         self.model.temporal.return_conditioner = ScalarConditioner(self.model.temporal.return_conditioner)
         self.cache = KVCache(self.model, replan, self.device, batch_size=len(ports))
@@ -155,11 +160,22 @@ class O59Policy:
         self.forced = torch.zeros(len(ports), delay, ACTION_DIM, device=self.device)
         self.uniforms = torch.full((delay + replan, 4, len(ports)), 0.5, device=self.device)
         self.values = torch.zeros(len(ports), device=self.device)
-        module = O59Step(self.model, self.cache, self.batch.layout, delay, replan).eval()
-        with torch.inference_mode():
-            self.step = torch.jit.freeze(torch.jit.trace(module, self._arguments(), check_trace=False))
-            self.cache.reset()
+        self.engine: AppleStep | None = None
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hal-o59")
+        try:
+            if backend == "mps":
+                from hal.play.apple import AppleStep
+
+                # MLX associates its Metal stream with the calling thread.
+                self.engine = self.executor.submit(AppleStep, self.model, self.batch, delay, replan).result()
+            else:
+                module = O59Step(self.model, self.cache, self.batch.layout, delay, replan).eval()
+                with torch.inference_mode():
+                    self.step = torch.jit.freeze(torch.jit.trace(module, self._arguments(), check_trace=False))
+                    self.cache.reset()
+        except BaseException:
+            self.executor.shutdown()
+            raise
         self.inference_seconds: list[float] = []
 
     def _arguments(self) -> tuple:
@@ -180,6 +196,13 @@ class O59Policy:
 
     @torch.inference_mode()
     def warmup(self) -> None:
+        if self.engine is not None:
+            for _ in range(8):
+                self.executor.submit(
+                    self.engine.step, self.batch, self.forced.numpy(), self.uniforms.numpy(), 0.0
+                ).result()
+            self.executor.submit(self.engine.reset).result()
+            return
         for _ in range(8):
             self.step(*self._arguments()).cpu()
         self.cache.reset()
@@ -228,6 +251,10 @@ class O59Policy:
         import time
 
         before = time.perf_counter()
+        if self.engine is not None:
+            actions = self.engine.step(self.batch, prefix, uniforms, value)
+            self.inference_seconds.append(time.perf_counter() - before)
+            return actions
         self.forced.copy_(torch.from_numpy(prefix))
         self.uniforms.copy_(torch.from_numpy(uniforms))
         self.values.fill_(value)
@@ -246,6 +273,8 @@ class O59Policy:
         if reset:
             self._accept(wait=True)
             self.cache.reset()
+            if self.engine is not None:
+                self.executor.submit(self.engine.reset).result()
             self.queue.fill(0)
             self.frame = 0
             for h, s in zip(self.histories, self.stages, strict=True):

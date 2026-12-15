@@ -89,7 +89,7 @@ def load_o59(manifest: Path) -> O59Checkpoint:
             raise ValueError("invalid 059 feature spread")
         stats[name] = FeatureStats(**values)
     with torch.device("meta"):
-        model = ActionSequenceTransformer(config.model, PlayerVocabulary(codes), live_horizons=(6, 9))
+        model = ActionSequenceTransformer(config.model, PlayerVocabulary(codes), live_horizons=(3, 4, 6, 9, 12))
     model.load_state_dict(cast(dict[str, Tensor], raw["model"]), strict=True, assign=True)
     calibration = cast(dict[str, list], raw["return_calibration"])
     values = np.asarray(calibration["values"], dtype=np.float64)

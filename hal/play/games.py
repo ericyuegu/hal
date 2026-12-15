@@ -58,7 +58,7 @@ def wait_for_next_game(
     revision: int,
     canceled: Callable[[], bool],
 ) -> Settings | None:
-    ports = (2,) if settings.mode == "play" else (1, 2)
+    ports = (2,) if settings.mode != "watch" else (1, 2)
     while not canceled():
         selection = next_game(path, settings, revision)
         if selection is not None:

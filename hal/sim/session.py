@@ -312,6 +312,15 @@ class _CaseSensitiveConfigParser(configparser.ConfigParser):
         return optionstr
 
 
+def set_unlimited_game_speed(game: Path) -> None:
+    # Preserve libmelee's Gecko lines, which use repeated keys and literal percent signs.
+    lines = game.read_text().splitlines()
+    if any(line.strip().lower() == "[core]" for line in lines):
+        raise ValueError("unexpected Core section in the isolated Slippi profile")
+    with game.open("a") as output:
+        output.write("\n[Core]\nEmulationSpeed = 0.0\n")
+
+
 def set_dolphin_internal_resolution(console: melee.Console, scale: int = _NATIVE_EFB_SCALE) -> None:
     """Set Dolphin's EFB scale in the isolated profile."""
     if not isinstance(scale, int) or isinstance(scale, bool) or scale < 1:
@@ -787,6 +796,10 @@ class Session:
             self._controllers[player.port] = controller
 
         fix_dolphin_ini_case(self._console)
+        if sys.platform == "darwin" and self.emulation_speed == 0 and self.tmp_home_directory:
+            # Slippi 3.6.4 restores normal speed in Dolphin.ini before loading the game profile.
+            game = Path(self._console._get_dolphin_home_path()) / "GameSettings/GALE01r2.ini"
+            set_unlimited_game_speed(game)
         with popen_with_pdeathsig(dolphin_batch=self.dolphin_batch):
             self._console.run(iso_path=self.iso_path)
         if self.on_dolphin_started is not None:

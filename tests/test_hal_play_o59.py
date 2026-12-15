@@ -25,14 +25,14 @@ from hal.sim.rollout import Slot
 def checkpoint() -> O59Checkpoint:
     torch.manual_seed(81)
     cfg = replace(small_model().cfg, L_ctx=8, attn_window=8)
-    model = ActionSequenceTransformer(cfg, live_horizons=(6, 9)).eval()
+    model = ActionSequenceTransformer(cfg, live_horizons=(3, 4, 6, 9, 12)).eval()
     # Exercise the trained return modulation, including values changed after tracing.
     for projection in model.temporal.return_conditioner.projections:
         torch.nn.init.normal_(projection.weight, std=0.05)
     return O59Checkpoint(model, stats(), np.array([1.0, 5.0, 10.0]), "a" * 64, "b" * 64, {"update": 131072})
 
 
-@pytest.mark.parametrize("timing", [(4, 2), (6, 3)])
+@pytest.mark.parametrize("timing", [(2, 1), (2, 2), (3, 3), (4, 2), (6, 3), (8, 4)])
 def test_o59_settings_roundtrip_and_old_model_timing(tmp_path: Path, timing: tuple[int, int]) -> None:
     settings = Settings(model="o59", o59_timing=f"{timing[0]}/{timing[1]}")
     save_settings(tmp_path / "settings.json", settings)
@@ -56,7 +56,7 @@ def test_scalar_conditioner_trace_tracks_return_and_presence() -> None:
             torch.testing.assert_close(a, b, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("delay,replan", [(4, 2), (6, 3)])
+@pytest.mark.parametrize("delay,replan", [(2, 1), (2, 2), (3, 3), (4, 2), (6, 3), (8, 4)])
 @pytest.mark.parametrize("ports", [(2,), (1, 2)])
 @torch.inference_mode()
 def test_o59_trace_queue_reset_and_live_conditioning(delay: int, replan: int, ports: tuple[int, ...]) -> None:
@@ -83,7 +83,7 @@ def test_o59_trace_queue_reset_and_live_conditioning(delay: int, replan: int, po
                 sampled = policy.pending.result()
                 for offset in range(replan):
                     expected[policy.pending_start + offset] = sampled[:, offset]
-        assert policy.cache.next_position.tolist() == [30] * len(ports)
+        assert policy.cache.next_position.tolist() == [31 // replan * replan] * len(ports)
         snapshots = tuple(t.clone() for t in policy.cache.buffers())
         eager = O59Step(policy.model, policy.cache, policy.batch.layout, delay, replan).eval()
         expected_output = eager(*policy._arguments()).clone()
@@ -95,7 +95,9 @@ def test_o59_trace_queue_reset_and_live_conditioning(delay: int, replan: int, po
         torch.testing.assert_close(policy.cache.hidden, expected_hidden)
         policy.plan_rows({Slot(0, p): [row(0, reset=True)] for p in ports})
         assert policy.frame == 1
-        assert policy.cache.next_position.tolist() == [0] * len(ports)
+        if policy.pending is not None:
+            policy.pending.result()
+        assert policy.cache.next_position.tolist() == [int(replan == 1)] * len(ports)
         assert not policy.queue.any()
         with pytest.raises(ValueError, match="consecutive"):
             policy.plan_rows({Slot(0, p): [row(2)] for p in ports})
@@ -103,7 +105,7 @@ def test_o59_trace_queue_reset_and_live_conditioning(delay: int, replan: int, po
         policy.close()
 
 
-@pytest.mark.parametrize("delay,replan", [(4, 2), (6, 3)])
+@pytest.mark.parametrize("delay,replan", [(2, 1), (2, 2), (3, 3), (4, 2), (6, 3), (8, 4)])
 @torch.inference_mode()
 def test_o59_batch_matches_independent_players(delay: int, replan: int) -> None:
     source = checkpoint()

@@ -65,11 +65,11 @@ def match_setup(settings: Settings) -> tuple[Matchup, tuple[int, ...]]:
     first = (
         PlayerSetup(1, character, controller_type=melee.ControllerType.GCN_ADAPTER)
         if settings.mode == "play"
-        else PlayerSetup(1, melee.Character[settings.player1_character])
+        else PlayerSetup(1, melee.Character[settings.player1_character], cpu_level=9 if settings.mode == "cpu" else 0)
     )
     return Matchup(melee.Stage[settings.stage], (first, PlayerSetup(2, character))), (
         2,
-    ) if settings.mode == "play" else (1, 2)
+    ) if settings.mode != "watch" else (1, 2)
 
 
 def create_session(
@@ -95,13 +95,14 @@ def create_session(
         polling_mode=True,
         step_timeout_seconds=600,
         start_timeout_seconds=600,
-        emulation_speed=1.0,
+        emulation_speed=0.0 if settings.uncapped else 1.0,
+        disable_audio=settings.uncapped,
         dolphin_version=version,
         dolphin_batch=True,
         canceled=canceled,
         on_dolphin_started=on_dolphin_started,
         fullscreen=False,
-        internal_resolution_scale=2,
+        internal_resolution_scale=1 if settings.uncapped else 2,
         gfx_backend=graphics_backend,
         timing_variance_ms=timing_variance,
     )
@@ -149,6 +150,7 @@ def run_match(
     else:
         checkpoint = load_o59(manifest) if kind == "o59" else verified_checkpoint(manifest)
     delay, replan = settings.timing
+    runtime = "mlx" if kind == "o59" and backend == "mps" else backend
     precision = "fp32" if isinstance(checkpoint, O59Checkpoint) else checkpoint.model.decoder_precision
     revision = source_revision()
     matchup, ports = match_setup(settings)
@@ -175,7 +177,7 @@ def run_match(
                 "provenance": checkpoint.provenance,
                 "settings": asdict(settings),
                 "seed": seed,
-                "backend": backend,
+                "backend": runtime,
                 "graphics_backend": graphics_backend,
                 "delay": delay,
                 "replan": replan,
@@ -201,7 +203,7 @@ def run_match(
         policy: O59Policy | LocalPolicy
         if o59_session is not None and o59_session.policy is not None:
             policy = o59_session.policy
-            if (policy.ports, policy.device.type, policy.delay, policy.replan) != (ports, backend, delay, replan):
+            if (policy.ports, policy.backend, policy.delay, policy.replan) != (ports, backend, delay, replan):
                 raise ValueError("059 session inference configuration changed")
             policy.restart(seed, player_ids)
             policy.set_conditioning(initial_conditioning)
@@ -310,7 +312,7 @@ def run_match(
         cast(int, checkpoint.provenance["update"]),
         checkpoint.checkpoint_sha256,
         settings.mode,
-        backend,
+        runtime,
         float(np.quantile(frame_seconds, 0.95) * 1000) if frame_seconds else 0.0,
         float(np.quantile(frame_seconds, 0.99) * 1000) if frame_seconds else 0.0,
         float(60 / np.convolve(frame_seconds, np.ones(60), mode="valid").max()) if len(frame_seconds) >= 60 else 0.0,

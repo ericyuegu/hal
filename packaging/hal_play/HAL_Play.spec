@@ -1,4 +1,5 @@
 import json
+import mlx.core as mx
 import subprocess
 from pathlib import Path
 
@@ -19,7 +20,8 @@ metadata.write_text(json.dumps({"format": "hal.play.build.v1", "source_revision"
 a = Analysis(
     [str(root / "packaging/hal_play/entry.py")],
     pathex=[str(root)],
-    datas=[(str(checkpoint), "hal/play/checkpoint"), (str(root / "hal/play/o59"), "hal/play/o59"), (str(root / "hal/play/reference"), "hal/play/reference"),
+    binaries=[(str(Path(mx.__file__).parent / "lib/libmlx.dylib"), "mlx/lib")],
+    datas=[(str(Path(mx.__file__).parent / "lib/mlx.metallib"), "mlx/lib"), (str(checkpoint), "hal/play/checkpoint"), (str(root / "hal/play/o59"), "hal/play/o59"), (str(root / "hal/play/reference"), "hal/play/reference"),
            (str(root / "hal/play/models.json"), "hal/play"), (str(metadata), "hal/play"), *collect_data_files("melee")],
     hiddenimports=["hal.play.runner", "hal.play.games", "hal.play.checkpoint"],
     excludes=["modal", "wandb", "streaming", "transformers", "torchvision", "matplotlib", "IPython", "pytest", "cairosvg", "tkinter", "_tkinter"],
@@ -33,6 +35,6 @@ exe = EXE(
 )
 collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="HAL Runtime")
 app = BUNDLE(
-    collection, name="HAL Play.app", bundle_identifier="com.ericyuegu.hal-play",
-    info_plist={"CFBundleShortVersionString": "1.4.0", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
+    collection, name="HAL Play.app", bundle_identifier="com.ericyuegu.hal-play-120",
+    info_plist={"CFBundleShortVersionString": "1.5.0", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
 )

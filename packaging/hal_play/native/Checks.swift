@@ -17,7 +17,7 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try JSONSerialization.data(withJSONObject: old).write(to: path)
     var migrated = try PlaySettings.load(path, catalog: catalog)
     try require(migrated.model == "o65" && migrated.percentile == 0.95 && migrated.lambda_value == 1, "settings migration failed")
-    try require(migrated.o59_timing == "6/3" && migrated.version == 5, "059 timing migration failed")
+    try require(migrated.o59_timing == "6/3" && migrated.version == 6 && !migrated.uncapped, "059 timing migration failed")
     migrated.model = "o59"; migrated.o59_timing = "4/2"; migrated.percentile = 0.3; migrated.lambda_value = 10
     try require(migrated.player1_identity == "masked" && migrated.player2_identity == "masked", "identity migration failed")
     migrated.player1_identity = "rank:MASTER"; migrated.player2_identity = "rank:DIAMOND"
@@ -80,8 +80,10 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try require(live["revision"] as? Int == 1 && live["percentile"] as? Double == 0.6, "native live update failed")
     let first = outputs()[0]
     let workerPID = try String(contentsOf: first.appendingPathComponent("worker.pid"))
+    try "{\"fps\":123.4,\"frames\":900}".write(to: first.appendingPathComponent("metrics.json"), atomically: true, encoding: .utf8)
     try "{\"version\":1,\"state\":\"waiting\",\"game\":1}".write(to: first.appendingPathComponent("session-state.json"), atomically: true, encoding: .utf8)
     controller.poll()
+    try require(controller.status.contains("123.4 fps"), "average frame rate missing")
     try require(controller.waiting, "completed game did not enable selection")
     controller.settings.player1_character = "MARTH"; controller.settings.character = "FALCO"; controller.settings.stage = "DREAMLAND"
     controller.settings.player1_sd_stocks = 2; controller.settings.player2_sd_stocks = 1
