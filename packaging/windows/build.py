@@ -26,6 +26,9 @@ def main() -> None:
             "HAL",
             "--paths",
             ".",
+            # jaxtyping 0.3.11 probes the version of the setuptools-vendored typeguard alias.
+            "--copy-metadata",
+            "typeguard",
             "--collect-binaries",
             "onnxruntime",
             "--exclude-module",

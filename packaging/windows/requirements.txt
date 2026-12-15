@@ -1,7 +1,8 @@
 torch==2.11.0
 numpy==2.4.4
 scipy==1.17.1
-jaxtyping
+jaxtyping==0.3.11
+typeguard==4.5.1
 boto3
 loguru
 tqdm
