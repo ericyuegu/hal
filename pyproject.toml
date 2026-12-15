@@ -52,6 +52,7 @@ analysis = [
     "pandas",
 ]
 dev = [
+    "cairosvg==2.9.1",
     "pre-commit",
     "pytest",
     "ruff",
