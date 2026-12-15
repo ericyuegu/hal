@@ -647,8 +647,15 @@ def test_lambda_calibration_uses_every_timing_and_preserves_actor() -> None:
     executed = following.decisions.executed_factors_JF
     expected_kl = torch.where(executed, kl, 0).sum() / following.decisions.replan_J.sum()
     assert following.metrics["policy/kl_per_frame"] == pytest.approx(float(expected_kl))
+    run.config = dataclasses.replace(run.config, actor_only_kl=True)
+    direct = run.prepare(rollout)
+    assert direct.reference is not None
+    torch.testing.assert_close(direct.kl, following.kl)
+    run.config = dataclasses.replace(run.config, actor_only_kl=False)
     run.warming = True
     unregularized = run.prepare(rollout)
+    torch.testing.assert_close(direct.advantages, unregularized.advantages)
+    torch.testing.assert_close(direct.targets, unregularized.targets)
     run.warming = False
     table = rollout.table
     size = table.ticks * table.players
@@ -1373,3 +1380,158 @@ def test_native_background_checkpoint_matches_synchronous_next_update(
         assert exp._compare_resume_updates(*updates).passed
     finally:
         shard.close()
+
+
+def _sync_worker(rank: int, root: Path) -> None:
+    from experiments.o65 import sync
+
+    torch.set_num_threads(1)
+    torch.distributed.init_process_group("gloo", init_method=(root / "rendezvous").as_uri(), world_size=2, rank=rank)
+    try:
+        # Different valid counts expose accidental averaging of local means.
+        values = torch.tensor([1.0, 3.0]) if rank == 0 else torch.tensor([7.0])
+        selected = torch.ones_like(values, dtype=torch.bool)
+        moments = sync.global_sum(exp.advantage_moments(values, selected))
+        stats = exp.advantage_statistics(moments)
+        torch.testing.assert_close(stats.mean, torch.tensor(11 / 3, dtype=torch.float64))
+        torch.testing.assert_close(stats.sigma, torch.tensor([1.0, 3.0, 7.0], dtype=torch.float64).std(unbiased=False))
+        weight = torch.nn.Parameter(torch.ones(1))
+        ((weight * values).square().sum() / stats.count.float()).backward()
+        sync.sum_gradients((weight,))
+        torch.testing.assert_close(weight.grad, torch.tensor([118 / 3]))
+        assert sync.step_count(3 + rank, torch.device("cpu")) == 4
+
+        def make() -> Any:
+            torch.manual_seed(21)
+            policy = ToyPolicy()
+            shards = tuple(FakeShard((i,), length=49 + rank * 33, timeout=True) for i in sync.shard_range(4, rank, 2))
+            engine = exp.RolloutEngine((shards,), policy, sampler(), {0: policy.frozen_copy()})
+            engine.initialize()
+            return exp.Trainer(
+                engine,
+                exp.TrainConfig(
+                    actor_optimizer="adam",
+                    actor_lr=0.03,
+                    critic_lr=0.01,
+                    critic_epochs=2,
+                    critic_warmup_updates=1,
+                    advantage_scale="batch",
+                    warmup_steps=0,
+                    windows_per_step=2,
+                    snapshot_interval=2,
+                    actor_only_kl=True,
+                    league_selection="latest",
+                    damage_reward=0.1,
+                ),
+            )
+
+        run = make()
+        sync.verify_replicas(run.policy.model, 0, 0)
+        run.run_update()
+        run.run_update()
+        sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
+        assert run.actor_steps > 0 and torch.count_nonzero(run.policy.model.logits) > 0
+        manifest = exp.save_checkpoint(run, root / f"rank-{rank}" / "checkpoints", PROVENANCE)
+        torch.distributed.barrier()
+        index = root / manifest.name
+        assert exp.rank_checkpoint(index, rank, 2) == manifest
+        expected, _ = run.run_update()
+        sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
+        resumed = make()
+        exp.restore_checkpoint(resumed, manifest, PROVENANCE)
+        actual, _ = resumed.run_update()
+        assert_batch_equal(expected, actual)
+        for a, b in (
+            (run.policy.model, resumed.policy.model),
+            (run.actor_optimizer, resumed.actor_optimizer),
+            (run.critic_optimizer, resumed.critic_optimizer),
+        ):
+            torch.testing.assert_close(a.state_dict(), b.state_dict(), atol=0, rtol=0)
+        torch.distributed.barrier()
+        if rank == 1:
+            run.policy.model.logits.detach().add_(1)
+            with manifest.open("a") as f:
+                f.write(" ")
+        torch.distributed.barrier()
+        with pytest.raises(ValueError, match="does not match rank manifests"):
+            exp.rank_checkpoint(index, rank, 2)
+        with pytest.raises(ValueError, match="differ across PPO ranks"):
+            sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
+    finally:
+        torch.distributed.destroy_process_group()
+
+
+def test_synchronous_ppo_replica_update_and_resume(tmp_path: Path) -> None:
+    torch.multiprocessing.spawn(_sync_worker, (tmp_path,), nprocs=2)
+
+
+def test_sync_shard_coverage() -> None:
+    from experiments.o65 import sync
+
+    for size in (1, 2, 4):
+        assert [s for r in range(size) for s in sync.shard_range(16, r, size)] == list(range(16))
+    with pytest.raises(ValueError, match="same positive number"):
+        sync.shard_range(15, 0, 2)
+
+
+def test_four_frame_schedule_skips_unused_decodes_and_reference_slots() -> None:
+    def make(compact: bool) -> Any:
+        prototype = transformer_trainer(decoder_precision="fp32")
+        sampling = sampler()
+        sampling.schedule = exp.ScheduleConfig((exp.DelayReplan(0, 4),), prototype.policy.model.head_offsets)
+        policy = exp.TransformerPolicy(
+            prototype.policy.model,
+            sampling.schedule if compact else prototype.policy.schedule,
+            prototype.policy.statistics,
+        )
+        engine = exp.RolloutEngine(
+            ((FakeShard((0,), length=67, timeout=True),),), policy, sampling, {0: policy.frozen_copy()}
+        )
+        engine.initialize()
+        return exp.Trainer(engine, prototype.config)
+
+    dense = make(False)
+    compact = make(True)
+    for _ in range(2):
+        old, _ = dense.run_update()
+        new, _ = compact.run_update()
+        assert old.windows.rows.shape[1] == 64 and new.windows.rows.shape[1] == 32
+        for name in ("selected", "advantages", "targets", "values", "kl"):
+            torch.testing.assert_close(getattr(old, name), getattr(new, name), rtol=0, atol=0)
+        torch.testing.assert_close(old.old.actions, new.old.actions, rtol=0, atol=0)
+        torch.testing.assert_close(old.reference.log_probs, new.reference.log_probs, rtol=0, atol=0)
+        torch.testing.assert_close(dense.policy.model.state_dict(), compact.policy.model.state_dict(), rtol=0, atol=0)
+
+
+def test_group_opponents_keeps_all_logical_games_and_slots() -> None:
+    roles = exp.self_play_heavy_opponent_slots(64)
+    order = exp.group_opponents(16, 64)
+    assert sorted(order) == list(range(1024))
+    for slot in range(4):
+        assigned = [roles[i % 64] for i in order[slot * 256 : (slot + 1) * 256]]
+        assert set(assigned) == {None, slot}
+        assert assigned.count(slot) == (64 if slot == 0 else 32)
+    with pytest.raises(ValueError, match="four equal"):
+        exp.group_opponents(6, 64)
+
+
+def test_grouped_rollout_matches_logical_actions_across_resets() -> None:
+    def play(grouped: bool) -> dict[int, torch.Tensor]:
+        policy = ToyPolicy()
+        order = exp.group_opponents(4, 8) if grouped else tuple(range(32))
+        shards = tuple(FakeShard(order[i : i + 8], length=67, timeout=True) for i in range(0, 32, 8))
+        engine = exp.RolloutEngine(
+            (shards,),
+            policy,
+            sampler(),
+            {i: policy.frozen_copy() for i in range(4)},
+            lane_layout="self_play_heavy",
+            grouped_opponents=grouped,
+        )
+        engine.initialize()
+        assert engine.lane_roles == dict(enumerate(exp.self_play_heavy_opponent_slots(8) * 4))
+        rollout = engine.collect(0)
+        table = rollout.table
+        return {match: table.store.actions[:, lane] for lane, match in enumerate(order)}
+
+    torch.testing.assert_close(play(True), play(False), atol=0, rtol=0)

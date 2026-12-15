@@ -413,6 +413,23 @@ def self_play_heavy_opponent_slots(lanes: int) -> tuple[int | None, ...]:
     return tuple(roles)
 
 
+def group_opponents(shards: int, lanes: int) -> tuple[int, ...]:
+    """Group the four frozen policies into quarters without changing logical match IDs."""
+    if shards < 4 or shards % 4 or lanes < 4:
+        raise ValueError("opponent grouping requires four equal sets of shards")
+    roles = self_play_heavy_opponent_slots(lanes) * shards
+    live = iter(i for i, role in enumerate(roles) if role is None)
+    quarter = len(roles) // 4
+    result: list[int] = []
+    for slot in range(4):
+        frozen = [i for i, role in enumerate(roles) if role == slot]
+        if len(frozen) > quarter:
+            raise ValueError("too many frozen opponents for one quarter")
+        result.extend(frozen)
+        result.extend(next(live) for _ in range(quarter - len(frozen)))
+    return tuple(result)
+
+
 def concatenate_shard_frames(frames: Sequence[ShardFrames]) -> ShardFrames:
     if not frames:
         raise ValueError("shard frames must be nonempty")
@@ -440,6 +457,7 @@ class RolloutEngine:
         anchors: dict[int, LoopPolicy],
         *,
         lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only"] = "anchor_heavy",
+        grouped_opponents: bool = False,
     ) -> None:
         if not groups or any(not group or any(not shard.match_ids for shard in group) for group in groups):
             raise ValueError("rollout groups and shards must be nonempty")
@@ -492,6 +510,15 @@ class RolloutEngine:
             for shard in group
             for match, role in zip(shard.match_ids, layout(len(shard.match_ids)), strict=True)
         }
+        if grouped_opponents:
+            lanes = len(groups[0][0].match_ids)
+            if lane_layout != "self_play_heavy" or any(
+                len(shard.match_ids) != lanes for group in groups for shard in group
+            ):
+                raise ValueError("opponent grouping requires equal self-play-heavy shards")
+            # Physical lanes have moved. The original lane still determines the opponent and seed.
+            roles = self_play_heavy_opponent_slots(lanes)
+            self.lane_roles = {match: roles[match % lanes] for match in ids}
         self.locations = {
             match: (group, lane)
             for group, matches in enumerate(self.group_matches)
@@ -506,6 +533,8 @@ class RolloutEngine:
         self.buffer_device_lanes: dict[int, Tensor] = {}
         self.staging: dict[int, BufferStaging] = {}
         self.transfer_timings: list[BufferTiming] = []
+        self.profile_update: int | None = None
+        self.sample_timings: list[tuple[str, torch.cuda.Event, torch.cuda.Event]] = []
         buffers: list[tuple[RolloutBuffer, ...]] = []
         streams: dict[int, torch.cuda.Stream | None] = {}
         for shards in groups:
@@ -918,7 +947,18 @@ class RolloutEngine:
             owner = -1 if anchor is None else anchor
             enabled = self.owners[self.cursor][self.group_slots[self.cursor][key]] == owner
             rows = TickInputs(table, selected, enabled)
+            if self.profile_update is None or self.profile_update != self.completed_update + 2 or self.staggering:
+                policy.sample_tick(rows, self.sampler.rng, layout, ring, clock=clock)
+                continue
+            # Streams overlap. Durations include GPU contention and must not be summed as wall time.
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            start.record()
             policy.sample_tick(rows, self.sampler.rng, layout, ring, clock=clock)
+            end.record()
+            role = "student" if anchor is None else "anchor"
+            tick = "prefill" if clock % 128 == 0 else "full" if clock % 4 == 0 else "half"
+            self.sample_timings.append((f"buffer{buffer.index}_{role}_{tick}", start, end))
 
     def _tick_ready(self, buffer: RolloutBuffer, clock: int) -> bool:
         ring = self.rings[self.cursor]
@@ -1239,6 +1279,7 @@ class RolloutEngine:
             self.match_tracer.update = update
         shards = self.groups[group_id]
         self.transfer_timings.clear()
+        self.sample_timings.clear()
         for shard in shards:
             if isinstance(shard, NativeSimulatorShard):
                 shard.timings.clear()

@@ -22,7 +22,8 @@ _ROOT = str(Path(__file__).resolve().parents[1])
 if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
-from experiments.o65.checkpoint import CHECKPOINT_VERSION  # noqa: E402
+from experiments.o65 import sync
+from experiments.o65.checkpoint import CHECKPOINT_VERSION
 from experiments.o65.checkpoint import CheckpointSnapshot
 from experiments.o65.checkpoint import CheckpointWorker
 from experiments.o65.checkpoint import ResumeComparison
@@ -37,6 +38,7 @@ from experiments.o65.checkpoint import _state_hash
 from experiments.o65.checkpoint import _update_tensors
 from experiments.o65.checkpoint import capture_checkpoint
 from experiments.o65.checkpoint import critic_metadata
+from experiments.o65.checkpoint import rank_checkpoint
 from experiments.o65.checkpoint import restore_checkpoint
 from experiments.o65.checkpoint import restore_exploiters
 from experiments.o65.checkpoint import restore_league
@@ -132,6 +134,7 @@ from experiments.o65.rollout import ShardTiming
 from experiments.o65.rollout import SimulatorShard
 from experiments.o65.rollout import concatenate_shard_frames
 from experiments.o65.rollout import encode_native_pool
+from experiments.o65.rollout import group_opponents
 from experiments.o65.rollout import opponent_slots
 from experiments.o65.rollout import self_play_heavy_opponent_slots
 from experiments.o65.sampling import Episode
@@ -416,6 +419,7 @@ def run_training(
                 "120 per stock and 50 more on the deciding stock; "
                 f"damage weight {trainer.config.damage_reward:g} times (percent dealt minus percent taken)"
             ),
+            "kl_in_return": not trainer.config.actor_only_kl,
             "gamma_per_frame": trainer.config.gamma,
             "gae_lambda_per_frame": GAE_LAMBDA,
             "critic": critic_metadata(trainer),
@@ -469,6 +473,7 @@ def run_training(
                 log.write(json.dumps(metrics, sort_keys=True) + "\n")
                 log.flush()
                 if trainer.update % trainer.config.checkpoint_interval == 0 or trainer.update == updates:
+                    sync.verify_replicas(trainer.policy.model, trainer.update, trainer.actor_steps)
                     checkpoints.submit(trainer)
     trainer.engine.match_tracer = None
 
@@ -496,6 +501,8 @@ class NativeCli:
     publication: self_play_publication.Args | None = None
     fixed_percentile: float | None = None
     fixed_lambda: float | None = None
+    grouped_opponents: bool = False
+    profile_update: int | None = None
     fixed_delay: int | None = None
     matchup: tuple[int, int] | None = None
     percentile_alpha: float = 15.0
@@ -507,6 +514,12 @@ class NativeCli:
         validate_decoder_precision(self.decoder_precision)
         if type(self.trace_matches) is not int or self.trace_matches < 0:
             raise ValueError("trace matches must be a nonnegative integer")
+        if self.grouped_opponents and self.training.lane_layout != "self_play_heavy":
+            raise ValueError("opponent grouping requires self-play-heavy lanes")
+        if self.profile_update is not None and (
+            not 1 <= self.profile_update <= self.updates or torch.device(self.device).type != "cuda"
+        ):
+            raise ValueError("profiling requires a CUDA training update")
         if self.trace_matches and self.verify_only:
             raise ValueError("match tracing requires a training run")
         if self.publication is not None:
@@ -529,6 +542,44 @@ class NativeCli:
 
 
 def train_native(config: NativeCli) -> None:
+    size = int(os.environ.get("WORLD_SIZE", "1"))
+    if size == 1:
+        _train_rank(config)
+        return
+    rank = int(os.environ["LOCAL_RANK"])
+    if size != int(os.environ["LOCAL_WORLD_SIZE"]) or rank != int(os.environ["RANK"]) or config.device != "cuda":
+        raise ValueError("use one torchrun worker per GPU on a single CUDA host")
+    if config.publication is not None or config.wandb_project is not None:
+        raise ValueError("distributed runs write separate local rank directories")
+    local = sync.shard_range(len(config.cpus), rank, size)
+    training = config.training
+    if training.actor_microbatches % size or training.windows_per_step % size:
+        raise ValueError("global microbatch count and windows must be divisible by world size")
+    torch.cuda.set_device(rank)
+    torch.distributed.init_process_group("nccl", device_id=torch.device("cuda", rank))
+    try:
+        subdir = f"rank-{rank}"
+        per_rank = dataclasses.replace(
+            config,
+            cpus=tuple(config.cpus[i] for i in local),
+            output=config.output / subdir,
+            resume=None if config.resume is None else rank_checkpoint(config.resume, rank, size),
+            compile_cache=None if config.compile_cache is None else config.compile_cache / subdir,
+            training=dataclasses.replace(
+                training,
+                windows_per_step=training.windows_per_step // size,
+                actor_microbatches=training.actor_microbatches // size,
+            ),
+        )
+        _train_rank(per_rank)
+        torch.distributed.barrier()
+        if not config.verify_only:
+            rank_checkpoint(config.output / f"update-{config.updates:08d}.json", rank, size)
+    finally:
+        torch.distributed.destroy_process_group()
+
+
+def _train_rank(config: NativeCli) -> None:
     startup_started = time.perf_counter()
     torch.set_num_threads(2)
     if config.training.deterministic:
@@ -608,11 +659,18 @@ def train_native(config: NativeCli) -> None:
         if cache is not None:
             resources.callback(cache.save)
         groups = []
-        next_match = 0
-        for _ in range(config.groups):
+        matches = len(config.cpus) * config.matches_per_shard
+        total = matches * sync.world_size()
+        layout = (
+            group_opponents(len(config.cpus) * sync.world_size(), config.matches_per_shard)
+            if config.grouped_opponents
+            else tuple(range(total))
+        )
+        for group in range(config.groups):
+            next_match = sync.rank() * matches
             shards: list[NativeSimulatorShard] = []
             for cpu in config.cpus:
-                ids = tuple(range(next_match, next_match + config.matches_per_shard))
+                ids = tuple(group * total + i for i in layout[next_match : next_match + config.matches_per_shard])
                 shard = NativeSimulatorShard(
                     config.data_dir, ids, cpu=cpu, device=policy.device, max_frame=config.max_frame
                 )
@@ -633,6 +691,7 @@ def train_native(config: NativeCli) -> None:
             EpisodeSampler(sampling, schedule, CounterRng(config.training.seed)),
             {0: policy.frozen_copy()},
             lane_layout=config.training.lane_layout,
+            grouped_opponents=config.grouped_opponents,
         )
         trainer = Trainer(engine, config.training)
         head_start = None
@@ -645,6 +704,8 @@ def train_native(config: NativeCli) -> None:
         else:
             restore_checkpoint(trainer, config.resume, provenance)
             trainer.capture_startup()
+        sync.verify_replicas(trainer.policy.model, trainer.update, trainer.actor_steps)
+        engine.profile_update = config.profile_update
         if config.verify_only:
             verify_checkpoint_resume(trainer, config.output, provenance)
             return
@@ -654,6 +715,10 @@ def train_native(config: NativeCli) -> None:
             else None
         )
         native_config = json.loads(json.dumps(dataclasses.asdict(config), default=str))
+        if sync.world_size() > 1:
+            native_config["rank"] = sync.rank()
+            native_config["global_windows_per_step"] = config.training.windows_per_step * sync.world_size()
+            native_config["global_actor_microbatches"] = config.training.actor_microbatches * sync.world_size()
         native_config["simulator_manifest_sha256"] = sha256(config.data_dir / "raw" / "manifest.json")
         native_config["sampler_sha256"] = sha256(config.sampler)
         native_config["startup_capture_seconds"] = trainer.startup_seconds

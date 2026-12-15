@@ -23,6 +23,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from experiments.o65 import sync
 from experiments.o65.league import ExploiterState
 from experiments.o65.league import LeagueEntry
 from experiments.o65.league import league_payload
@@ -61,6 +62,14 @@ def _durable_file(directory: Path, payload: bytes, suffix: str) -> tuple[str, st
     return name, digest
 
 
+def _cuda_rng() -> list[Tensor]:
+    if not torch.cuda.is_available():
+        return []
+    if sync.world_size() > 1:
+        return [torch.cuda.get_rng_state()]
+    return torch.cuda.get_rng_state_all()
+
+
 def _environment() -> dict[str, str]:
     return {
         "python": platform.python_version(),
@@ -68,7 +77,7 @@ def _environment() -> dict[str, str]:
         "numpy": np.__version__,
         "cuda": str(torch.version.cuda),
         "device": torch.cuda.get_device_name() if torch.cuda.is_available() else "cpu",
-        "world_size": "1",
+        "world_size": str(sync.world_size()),
         "tf32_matmul": str(torch.backends.cuda.matmul.allow_tf32),
         "tf32_cudnn": str(torch.backends.cudnn.allow_tf32),
     }
@@ -80,6 +89,9 @@ def _configuration_identity(trainer: Trainer) -> dict[str, object]:
     schema = [(name, tuple(value.shape), str(value.dtype)) for name, value in model.state_dict().items()]
     training = dataclasses.asdict(trainer.config)
     del training["deterministic"]
+    # Original O65 checkpoints charged KL in the return.
+    if not training["actor_only_kl"]:
+        del training["actor_only_kl"]
     identity: dict[str, object] = {
         "train": training,
         "sampler": dataclasses.asdict(engine.sampler.config),
@@ -196,7 +208,7 @@ def capture_checkpoint(trainer: Trainer, provenance: dict[str, str]) -> Checkpoi
         "python_rng": random.getstate(),
         "numpy_rng": np.random.get_state(),
         "torch_rng": torch.get_rng_state(),
-        "cuda_rng": torch.cuda.get_rng_state_all() if torch.cuda.is_available() else [],
+        "cuda_rng": _cuda_rng(),
         "counter_rng": {"seed": engine.sampler.rng.seed, "key": engine.sampler.rng.key},
     }
     if trainer.exploiters:
@@ -271,6 +283,59 @@ def capture_checkpoint(trainer: Trainer, provenance: dict[str, str]) -> Checkpoi
     return CheckpointSnapshot(trainer.update, state, tuple(simulators), actor, manifest, tuple(trainer.league))
 
 
+def _rank_manifests(index: Path, size: int) -> tuple[Path, ...]:
+    return tuple(index.parent / f"rank-{rank}" / "checkpoints" / index.name for rank in range(size))
+
+
+def _group_record(paths: tuple[Path, ...]) -> dict[str, object]:
+    manifests = [read_training_manifest(path) for path in paths]
+    first = manifests[0]
+    if (
+        first["environment"]["world_size"] != str(len(paths))
+        or len({m["configuration_sha256"] for m in manifests}) != len(paths)
+        or any(
+            m["update"] != first["update"]
+            or m["environment"] != first["environment"]
+            or m["provenance"] != first["provenance"]
+            or m["version"] != first["version"]
+            for m in manifests
+        )
+        or paths[0].name != f"update-{first['update']:08d}.json"
+    ):
+        raise ValueError("inconsistent PPO rank checkpoints")
+    return {
+        "format": "hal.o65.synchronous.v1",
+        "update": first["update"],
+        "rank_manifest_sha256": [sha256(path) for path in paths],
+    }
+
+
+def rank_checkpoint(index: Path, rank: int, size: int) -> Path:
+    """Require a complete, hash-bound group before opening a rank's own state."""
+    if not 0 <= rank < size or size < 2:
+        raise ValueError("invalid checkpoint rank or world size")
+    paths = _rank_manifests(index, size)
+    if json.loads(index.read_text()) != _group_record(paths):
+        raise ValueError("PPO group checkpoint does not match rank manifests")
+    return paths[rank]
+
+
+def _write_manifest(target: Path, manifest: dict[str, object]) -> None:
+    directory = target.parent
+    temporary = directory / f".{target.name}.{os.getpid()}.partial"
+    with temporary.open("w") as output:
+        json.dump(manifest, output, sort_keys=True)
+        output.flush()
+        os.fsync(output.fileno())
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+        os.replace(temporary, target)
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def write_checkpoint(snapshot: CheckpointSnapshot, directory: Path) -> Path:
     """Publish the manifest only after all immutable files are durable."""
     directory.mkdir(parents=True, exist_ok=True)
@@ -297,19 +362,17 @@ def write_checkpoint(snapshot: CheckpointSnapshot, directory: Path) -> Path:
                 raise ValueError("league entry serialization changed after it was banked")
         shards.append({"name": name, "sha256": entry.sha256, "role": f"league_{entry.entry_id}"})
     manifest = {**snapshot.manifest, "shards": shards}
-    temporary = directory / f".manifest-{snapshot.update}-{os.getpid()}.partial"
     target = directory / f"update-{snapshot.update:08d}.json"
-    with temporary.open("w") as output:
-        json.dump(manifest, output, sort_keys=True)
-        output.flush()
-        os.fsync(output.fileno())
-    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-        os.replace(temporary, target)
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    _write_manifest(target, manifest)
+    if sync.world_size() > 1:
+        # Each writer publishes its own manifest first. The last writer on the
+        # shared host can see every rank. Concurrent writers produce the same index.
+        index = directory.parent.parent / target.name
+        paths = _rank_manifests(index, sync.world_size())
+        if target != paths[sync.rank()]:
+            raise ValueError("distributed checkpoint outside the rank directory")
+        if all(path.is_file() for path in paths):
+            _write_manifest(index, _group_record(paths))
     return target
 
 
@@ -665,7 +728,11 @@ def restore_checkpoint(trainer: Trainer, manifest_path: Path, provenance: dict[s
     np.random.set_state(saved["numpy_rng"])
     torch.set_rng_state(saved["torch_rng"])
     if torch.cuda.is_available():
-        torch.cuda.set_rng_state_all(saved["cuda_rng"])
+        if sync.world_size() > 1:
+            (state,) = saved["cuda_rng"]
+            torch.cuda.set_rng_state(state)
+        else:
+            torch.cuda.set_rng_state_all(saved["cuda_rng"])
 
 
 def _state_hash(value: object) -> str:
@@ -743,7 +810,7 @@ def _rng_hash() -> str:
             random.getstate(),
             np.random.get_state(),
             torch.get_rng_state(),
-            torch.cuda.get_rng_state_all() if torch.cuda.is_available() else (),
+            _cuda_rng(),
         )
     )
 

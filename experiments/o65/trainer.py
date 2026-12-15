@@ -18,6 +18,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from experiments.o65 import sync
 from experiments.o65.league import LeagueEntry
 from experiments.o65.league import Learner
 from experiments.o65.league import evict_weakest_entry
@@ -118,6 +119,7 @@ class TrainConfig:
     value_loss_coefficient: float = 0.1
     warmup_steps: int = 32
     critic_warmup_updates: int = 32
+    actor_only_kl: bool = False
     head_start_frames: int = 0
     lambda_spread_multiplier: float = 3.0
     # "warmup" divides PPO and direct KL by the pooled advantage spread measured
@@ -139,6 +141,8 @@ class TrainConfig:
     deterministic: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.actor_only_kl) is not bool:
+            raise ValueError("actor_only_kl must be boolean")
         _check_discount("gamma", self.gamma)
         if self.lane_layout not in ("anchor_heavy", "self_play_heavy", "reference_only"):
             raise ValueError("unsupported lane layout")
@@ -585,7 +589,7 @@ def place_windows(
     selected.scatter_(1, positions, eligible.gather(1, positions))
     live = selected.any(-1)
     total = int(live.sum())
-    if not total:
+    if not total and sync.world_size() == 1:
         return WindowPlacement(
             selected, positions, torch.empty(0, windows_per_step, dtype=torch.long, device=meta.device)
         )
@@ -595,6 +599,7 @@ def place_windows(
     steps = math.ceil(total / windows_per_step)
     if separate_matches:
         steps = max(int(sizes.max()), steps)
+    steps = sync.step_count(steps, meta.device)
     match_order = torch.argsort(
         rng.tensor_uniform(2, matches, torch.zeros_like(matches), torch.full_like(matches, update)), stable=True
     )
@@ -629,6 +634,8 @@ class Trainer:
             raise ValueError("trainer and rollout lane layouts must agree")
         if engine.sampler.rng.seed != config.seed:
             raise ValueError("trainer and counter RNG seeds must agree")
+        if sync.world_size() > 1 and config.league_selection != "latest":
+            raise ValueError("distributed PPO supports the latest-snapshot league only")
         self.memory = PhaseMemory(engine.policy.device, config.windows_per_step)
         self.engine = engine
         self.policy = engine.policy
@@ -773,6 +780,7 @@ class Trainer:
         )
         by_slot = torch.zeros(4, 2, dtype=torch.float64, device=ids.device)
         by_slot.index_add_(0, table.opponent_anchor[ids], stocks.double())
+        sync.global_sum(by_slot)
         by_entry: dict[int, tuple[float, float]] = {}
         for slot, (taken, lost) in enumerate(by_slot.tolist()):
             learner = self._active_exploiter(slot)
@@ -1038,7 +1046,8 @@ class Trainer:
                 batch = replay_batch(self.policy, table, rows, torch.zeros_like(rows, dtype=torch.bool))
                 self.policy.evaluate_values(batch)
             chunk = self.config.windows_per_step // self.config.actor_microbatches
-            rows = torch.zeros(chunk, 64, dtype=torch.long, device=self.policy.device)
+            slots = 32 if self.policy.four_frame_only else 64
+            rows = torch.zeros(chunk, slots, dtype=torch.long, device=self.policy.device)
             batch = replay_batch(self.policy, table, rows, torch.zeros_like(rows, dtype=torch.bool))
             positions = torch.arange(self.config.decisions_per_window, device=self.policy.device)[None].expand(
                 chunk, -1
@@ -1151,12 +1160,17 @@ class Trainer:
                 won = result.stocks[1 - side_index] > result.stocks[side_index]
                 wins, count = completed.get(player.anchor, (0, 0))
                 completed[player.anchor] = (wins + int(won), count + 1)
+        if sync.world_size() > 1:
+            results = sync.global_sum(
+                torch.tensor([completed.get(i, (0, 0)) for i in range(4)], device=ids.device)
+            ).tolist()
+            completed = {slot: (won, n) for slot, (won, n) in enumerate(results) if n}
         self.anchor_win_history.append(completed)
         self.anchor_win_history = self.anchor_win_history[-32:]
         anchors = sorted(
             set(self.engine.anchors) | set(completed) | {key for row in self.anchor_win_history for key in row}
         )
-        exposure = (
+        exposure = sync.global_sum(
             torch.stack(
                 [
                     torch.cat(
@@ -1165,9 +1179,7 @@ class Trainer:
                     for anchor in anchors
                 ]
             )
-            .cpu()
-            .tolist()
-        )
+        ).tolist()
         metrics: dict[str, float] = {
             f"gameplay/anchor{slot}_weights_update": float(update) for slot, update in self.slot_updates.items()
         }
@@ -1236,7 +1248,7 @@ class Trainer:
                 if result.timeout:
                     continue
                 values.append(value)
-                returns.append(discounted_return - discounted_cost)
+                returns.append(discounted_return if self.config.actor_only_kl else discounted_return - discounted_cost)
                 task_returns.append(discounted_return)
                 if result.stocks is not None:
                     bins[percentile_bin(player.percentile)].append(
@@ -1258,7 +1270,7 @@ class Trainer:
 
     @torch.no_grad()
     def collapse_metrics(self, rollout: Rollout) -> dict[str, float]:
-        histogram = action_state_histogram(rollout.table, rollout.ids)
+        histogram = sync.global_sum(action_state_histogram(rollout.table, rollout.ids))
         slot_metrics: dict[str, float] = {}
         if self.exploiters:
             histograms = (
@@ -1301,6 +1313,13 @@ class Trainer:
             owned_windows = torch.nonzero(learner_valid[rows].any(-1)).flatten()
             rows = rows[owned_windows]
             compact = torch.searchsorted(owned_windows, compact // 64) * 64 + compact % 64
+        if isinstance(policy, TransformerPolicy) and policy.four_frame_only:
+            # Rollouts start on a 128-frame boundary. Only even tick indices
+            # can be decisions, so the frozen reference needs half as many slots.
+            if bool((compact % 2).any()):
+                raise ValueError("four-frame rollout contains an off-cadence decision")
+            rows = rows[:, ::2]
+            compact = compact // 2
         windows = replay_batch(policy, table, rows, learner_valid[rows])
         placement = place_windows(
             windows,
@@ -1331,7 +1350,8 @@ class Trainer:
             else factor_kl(old, reference, decisions.executed_factors_JF)
         )
         frame_rewards = training_frame_rewards(table, ids, self.config.damage_reward)
-        rewards = regularized_reward(decisions, frame_rewards, kl, gamma=self.config.gamma)
+        return_kl = torch.zeros_like(kl) if self.config.actor_only_kl else kl
+        rewards = regularized_reward(decisions, frame_rewards, return_kl, gamma=self.config.gamma)
         values = table.values[ids]
         following = table.following[ids]
         terminal = table.terminal[ids]
@@ -1594,7 +1614,7 @@ class Trainer:
             features = batch.old.features.detached()
             count = len(batch.values)
             selected = torch.ones(count, dtype=torch.bool, device=policy.device)
-            reduction = DecisionReduction(selected.sum())
+            reduction = DecisionReduction(sync.global_sum(selected.sum()))
             for _ in range(cfg.critic_epochs):
                 learner.critic_optimizer.zero_grad(set_to_none=True)
                 loss = torch.zeros((), device=policy.device)
@@ -1610,12 +1630,13 @@ class Trainer:
                     _check_finite("critic loss", part)
                     part.backward()
                     loss = loss + part.detach()
+                sync.sum_gradients(policy.critic_parameters())
                 norm = torch.nn.utils.clip_grad_norm_(
                     policy.critic_parameters(), cfg.gradient_clip, error_if_nonfinite=True
                 )
                 critic_norms.append(norm.detach())
                 learner.critic_optimizer.step()
-            metrics["critic/loss"] = float(loss.detach())
+            metrics["critic/loss"] = float(sync.global_sum(loss.detach()))
             metrics["systems/critic_seconds"] = time.perf_counter() - started
         metrics.update(gradient_metrics("critic", critic_norms, cfg.gradient_clip))
         metrics.update(parameter_metrics("critic", learner.critic_optimizer, critic_before, policy, self.reference))
@@ -1688,7 +1709,9 @@ class Trainer:
                     & live[:, None]
                 )
                 advantages = dense_advantage[windows.rows]
-                statistics = advantage_statistics(advantage_moments(advantages.flatten(), selected.flatten()))
+                statistics = advantage_statistics(
+                    sync.global_sum(advantage_moments(advantages.flatten(), selected.flatten()))
+                )
                 batch_sigmas.append(statistics.sigma)
                 weight = dense_weight[windows.rows]
                 sigma = statistics.sigma.float() if fixed_sigma is None else fixed_sigma
@@ -1717,7 +1740,7 @@ class Trainer:
                         (),
                         statistics.mean.float(),
                         sigma,
-                        selected.sum().float(),
+                        statistics.count.float(),
                         dense_target[part.rows],
                         value_coefficient,
                         opponent_weights_WK=weight[start : start + chunk],
@@ -1759,7 +1782,8 @@ class Trainer:
                 )
                 if learner.owner < 0 and self.engine.match_tracer is not None:
                     self.engine.match_tracer.actor_step(windows.rows, selected, result.joint_ratio_WK, step)
-                noise.add(int(live.sum()), int(selected.sum()))
+                sync.sum_gradients(policy.actor_parameters())
+                noise.add(int(sync.global_sum(live.sum())), int(statistics.count))
                 norm = torch.nn.utils.clip_grad_norm_(
                     policy.actor_parameters(), cfg.gradient_clip, error_if_nonfinite=True
                 )
@@ -1771,6 +1795,10 @@ class Trainer:
                 kl_losses.append(result.kl_loss.detach())
                 value_losses.append(result.value_loss.detach())
                 ratio = result.joint_ratio_WK[selected].detach()
+                if step == 0:
+                    metrics["policy/pre_step_clip_fraction"] = float(
+                        ((ratio - 1).abs() > cfg.clip_epsilon).float().mean()
+                    )
                 ratios.append(ratio)
                 executed = current.factor_mask_WKF & selected[..., None]
                 log_ratio = (
@@ -1796,9 +1824,9 @@ class Trainer:
         metrics.update(parameter_metrics("actor", learner.actor_optimizer, actor_before, policy, self.reference))
         metrics.update(
             {
-                "policy/loss": float(torch.stack(policy_losses).mean()),
-                "policy/kl_loss": float(torch.stack(kl_losses).mean()),
-                "policy/value_loss": float(torch.stack(value_losses).mean()),
+                "policy/loss": float(sync.global_sum(torch.stack(policy_losses).mean())),
+                "policy/kl_loss": float(sync.global_sum(torch.stack(kl_losses).mean())),
+                "policy/value_loss": float(sync.global_sum(torch.stack(value_losses).mean())),
                 "policy/clip_fraction": float(((ratio - 1).abs() > cfg.clip_epsilon).float().mean()),
                 "policy/ratio_p01": float(ratio.quantile(0.01)),
                 "policy/ratio_p99": float(ratio.quantile(0.99)),
@@ -1817,11 +1845,10 @@ class Trainer:
             mask = (batch.decisions.delay_J == timing.delay) & (batch.decisions.replan_J == timing.replan)
             values = batch.advantages[mask].double()
             previous = learner.warmup_moments.get(timing, (0, 0.0, 0.0))
-            learner.warmup_moments[timing] = (
-                previous[0] + len(values),
-                previous[1] + float(values.sum()),
-                previous[2] + float(values.square().sum()),
-            )
+            count, total, squares = sync.global_sum(
+                torch.stack((values.new_tensor(len(values)), values.sum(), values.square().sum()))
+            ).tolist()
+            learner.warmup_moments[timing] = (previous[0] + int(count), previous[1] + total, previous[2] + squares)
         if learner.owner >= 0:
             learner.warming = learner.age + 1 < self.config.exploiter_critic_warmup
             return {}
@@ -1907,6 +1934,17 @@ class Trainer:
             metrics[f"systems/native_shard{index}_fps"] = (shard.stepped_frames - previous[2]) / elapsed
             metrics[f"systems/native_shard{index}_reset_seconds"] = shard.reset_seconds - previous[1]
             metrics[f"systems/native_shard{index}_h2d_bytes"] = float(shard.copied_bytes - previous[3])
+        if self.engine.sample_timings:
+            torch.cuda.synchronize(self.policy.device)
+            for label, start, end in self.engine.sample_timings:
+                key = f"profile/{label}_stream_seconds"
+                metrics[key] = metrics.get(key, 0.0) + start.elapsed_time(end) / 1000
+            for field in ("input_event_wait", "worker_wait", "output_reuse_wait"):
+                metrics[f"profile/{field}_seconds"] = sum(getattr(t, field) for t in self.engine.transfer_timings)
+            for field in ("simulator", "packing", "input_wait", "other"):
+                metrics[f"profile/{field}_mean_shard_seconds"] = sum(
+                    getattr(t, field) for shard in native_shards for t in shard.timings
+                ) / len(native_shards)
         self.update += 1
         metrics.update(self.finish_exploiters())
         metrics.update(
@@ -1977,6 +2015,20 @@ class Trainer:
                 if isinstance(policy, TransformerPolicy)
             )
         )
+        if sync.world_size() > 1:
+            counts = sync.global_sum(
+                torch.tensor(
+                    [rollout.frames, metrics["data/decisions"], metrics["data/trained_decisions"]],
+                    dtype=torch.long,
+                    device=self.policy.device,
+                )
+            ).tolist()
+            (
+                metrics["systems/global_frames"],
+                metrics["systems/global_decisions"],
+                metrics["systems/global_trained_decisions"],
+            ) = counts
+            metrics["systems/global_match_fps"] = counts[0] / (time.perf_counter() - started)
         metrics["systems/update_seconds"] = time.perf_counter() - started
         metrics["systems/match_frames_per_second"] = rollout.frames / metrics["systems/update_seconds"]
         self.updating = False

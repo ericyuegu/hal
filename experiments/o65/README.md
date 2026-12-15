@@ -54,6 +54,36 @@ The input files record simulator and checkpoint hashes, sampler counts and the
 final evaluation grid. [The evaluation instructions](../../hal/eval/O65.md)
 describe paired matches and outcome statistics.
 
+## Synchronous PPO on one host
+
+Use one process per GPU with the native `train` command. For example, replace
+`uv run python` in the local example with
+`uv run python -m torch.distributed.run --standalone --nproc-per-node=2`.
+Use `--training.league-selection latest` and set
+`--training.actor-microbatches 2` for that small example. Leave W&B and
+publication flags unset. Each process writes under `OUTPUT/rank-N`.
+
+The CPU list, windows per step and microbatch count are global. Each must
+divide evenly across GPUs. Each process collects its own games and orders
+its own windows. The learner combines decision counts and advantage moments
+across all GPUs, then sums gradients before clipping. The optimizer runs on
+every GPU. The order of windows can change with GPU count.
+
+Use `--training.actor-only-kl` to keep the direct actor penalty and remove KL
+from the critic targets and advantages. Set `--fixed-lambda` for its weight.
+With `--training.lane-layout self_play_heavy` and a multiple of four shards,
+`--grouped-opponents` places each frozen opponent in one quarter of the pool.
+Logical match IDs still determine seeds and opponent roles.
+
+Use `--profile-update N` for CUDA timings on one update. Buffer streams
+overlap. Measure throughput with the sum of frames divided by the slowest
+rank's elapsed time. Measure startup and checkpoint costs separately.
+
+Resume with the same world size and layout. Pass the top-level
+`OUTPUT/update-00000032.json` to `--resume` and use a new output directory.
+This index binds each rank manifest by SHA-256. Retain all rank directories
+and shards together. Each rank has its own simulator, action queues and RNG.
+
 ## Module layout
 
 Run `experiments/065_selfplay_ppo.py train --verify-resume` to check the next
