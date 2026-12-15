@@ -2,6 +2,16 @@ import AppKit
 import Foundation
 import UniformTypeIdentifiers
 
+func practiceEmulator(saved: String, helper: URL) -> String {
+    let previous = URL(fileURLWithPath: saved)
+    if saved.isEmpty || !FileManager.default.fileExists(atPath: saved) ||
+        (previous.lastPathComponent == "Slippi Local.app" &&
+         ["HAL", "Helpers"].contains(previous.deletingLastPathComponent().lastPathComponent)) {
+        return helper.path
+    }
+    return saved
+}
+
 struct Choice: Codable, Identifiable {
     let id: String
     let title: String
@@ -152,10 +162,11 @@ final class MatchController: ObservableObject {
         catalog = try Catalog.load(resources)
         identityIDs = Dictionary(uniqueKeysWithValues: catalog.models.map { ($0.id, Set($0.identities.map(\.id))) })
         settings = try PlaySettings.load(directory.appendingPathComponent("settings.json"), catalog: catalog)
-        let local = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Slippi Local.app")
-        if (settings.slippi.isEmpty || !FileManager.default.fileExists(atPath: settings.slippi)) && FileManager.default.fileExists(atPath: local.path) { settings.slippi = local.path }
-        let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app")
-        if settings.slippi.isEmpty && FileManager.default.fileExists(atPath: installed.path) { settings.slippi = installed.path }
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/Slippi Local.app")
+        guard FileManager.default.fileExists(atPath: helper.path) else {
+            throw CheckFailure(message: "Slippi Local is missing. Copy HAL from the disk image again.")
+        }
+        settings.slippi = practiceEmulator(saved: settings.slippi, helper: helper)
     }
     var identitiesValid: Bool {
         guard let ids = identityIDs[settings.model] else { return false }
@@ -209,7 +220,7 @@ final class MatchController: ObservableObject {
 
     func chooseFile(slippi: Bool) {
         let panel = NSOpenPanel()
-        if slippi { panel.directoryURL = Bundle.main.bundleURL.deletingLastPathComponent() }
+        if slippi { panel.directoryURL = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers") }
         panel.title = slippi ? "Choose Slippi Dolphin" : "Choose your Melee disc image"
         panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
         panel.treatsFilePackagesAsDirectories = false
