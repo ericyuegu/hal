@@ -222,7 +222,7 @@ class Practice:
         self.folder = self.home / "matches" / (time.strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(3))
         save_settings(self.folder / "settings.json", self.settings)
         self.revision = 0
-        self.job = win32job.CreateJobObject(None, None)
+        self.job = win32job.CreateJobObject(None, f"HAL-{secrets.token_hex(16)}")
         try:
             info = win32job.QueryInformationJobObject(self.job, win32job.JobObjectExtendedLimitInformation)
             info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
