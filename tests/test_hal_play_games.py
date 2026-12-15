@@ -1,4 +1,6 @@
+import errno
 import json
+import socket
 from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -222,6 +224,21 @@ def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkey
     for file in ("run.json", "metrics.json"):
         assert json.loads((tmp_path / file).read_text())["settings"]["stage"] == "DREAMLAND"
     assert json.loads((tmp_path / "metrics.json").read_text())["frames"] == 1
+
+
+def test_practice_with_default_slippi_port_in_use(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(play_runner, "resolve_slippi", lambda path: path)
+    monkeypatch.setattr(play_runner, "local_dolphin_version", lambda _: None)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
+        try:
+            other.bind(("", 51441))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+        session = play_runner.create_session(Settings(iso=str(tmp_path)), tmp_path, lambda: False, lambda _: None)
+        assert session.slippi_port not in (0, 51441)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as emulator:
+            emulator.bind(("", session.slippi_port))
 
 
 @pytest.mark.parametrize("mode", ["play", "cpu", "watch"])
