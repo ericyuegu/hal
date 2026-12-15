@@ -23,6 +23,15 @@ jobs:
             hal \
             experiments/059_muon_action_sequence.py \
             scripts
+      - name: Install the host tools and pinned MSL trace reader
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends xvfb x11-xserver-utils
+          reader="$HOME/src/melee-sim-light/tools/viewer/msltrace1.js"
+          mkdir -p "$(dirname "$reader")"
+          curl --fail --silent --show-error --retry 3 -o "$reader" \
+            https://raw.githubusercontent.com/ericyuegu/melee-sim-light/9df053d0a91c47bd818b5d598a65e55f68cc86d7/tools/viewer/msltrace1.js
+          echo "a0466b89ae0a53fca9549f6bade2a2e0dfdc3b707e265e5dd71c056af4204b47  $reader" | sha256sum -c -
       - run: uv run pytest -q -m "not integration"
 
   netplay-web:

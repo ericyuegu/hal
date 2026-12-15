@@ -100,6 +100,7 @@ def test_repeated_recovery_keeps_original_wave_seed_matchups_and_slots(tmp_path:
         return [[] for _ in matches]
 
     for attempt in range(2):
-        evaluate_wave(typed_policy, runtime, cell, 5, tmp_path / str(attempt), driver=driver)
+        session = SessionConfig(tmp_path / "test.iso", tmp_path / "dolphin", replay_dir=tmp_path / str(attempt))
+        evaluate_wave(typed_policy, runtime, cell, 5, session, driver=driver)
     for values in seen:
         np.testing.assert_array_equal(values, expected)
