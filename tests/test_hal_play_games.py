@@ -191,7 +191,10 @@ def test_uncapped_cpu_match(tmp_path: Path) -> None:
         Settings(uncapped=1)
 
 
-def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("model", ["o65", "u3584"])
+def test_stopping_during_a_frame_records_completed_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
     import hal.play.runner as runner
     from hal.sim.session import SessionCanceled
 
@@ -199,10 +202,11 @@ def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkey
     iso.touch()
     checkpoint = Mock(checkpoint_sha256="actor", policy_sha256="policy", provenance={"update": 1})
     checkpoint.model.decoder_precision = "fp32"
-    monkeypatch.setattr(runner, "checkpoint_kind", lambda _: "o65")
+    monkeypatch.setattr(runner, "checkpoint_kind", lambda _: model)
     monkeypatch.setattr(runner, "verified_checkpoint", lambda _: checkpoint)
     monkeypatch.setattr(runner, "resolve_identity", lambda *_: 0)
-    monkeypatch.setattr(runner, "LocalPolicy", Mock(return_value=Mock(conditioning=runner.Conditioning())))
+    local = Mock(return_value=Mock(conditioning=runner.Conditioning()))
+    monkeypatch.setattr(runner, "LocalPolicy", local)
     monkeypatch.setattr(runner, "source_revision", lambda: "test")
     session = Mock()
     post = {"character": 1, "stock": 4, "airborne": False}
@@ -210,7 +214,7 @@ def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkey
     session.start_match.return_value = frame
     session.step.side_effect = [(frame, True), SessionCanceled("stop")]
     result = runner.run_match(
-        Settings(iso=str(iso), mode="play", player2_sd_stocks=1),
+        Settings(iso=str(iso), mode="play", model=model, player2_sd_stocks=1),
         tmp_path / "manifest.json",
         tmp_path,
         lambda: session.step.call_count == 2,
@@ -219,8 +223,14 @@ def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkey
         session=session,
     )
     assert result.frames == 1
+    values = runner.Conditioning(0.1, 0.5) if model == "u3584" else runner.Conditioning()
+    local.return_value.set_conditioning.assert_called_once_with(values)
+    assert local.call_args.kwargs["delay"] == (18 if model == "u3584" else 8)
     for file in ("run.json", "metrics.json"):
-        assert json.loads((tmp_path / file).read_text())["settings"]["stage"] == "DREAMLAND"
+        recorded = json.loads((tmp_path / file).read_text())
+        assert recorded["settings"]["percentile"] == values.percentile
+        assert recorded["settings"]["lambda_value"] == values.lambda_value
+        assert recorded["settings"]["stage"] == "DREAMLAND"
     assert json.loads((tmp_path / "metrics.json").read_text())["frames"] == 1
 
 
