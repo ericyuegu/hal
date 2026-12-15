@@ -3,10 +3,12 @@
 import json
 import time
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 
 from hal.controller import NEUTRAL_CONTROLLER_ACTION
+from hal.play.runner import O59Session
 from hal.play.runner import create_session
 from hal.play.runner import run_match
 from hal.play.settings import Settings
@@ -82,7 +84,12 @@ def run_games(
     *,
     seed: int,
 ) -> None:
-    with create_session(settings, output, canceled, on_dolphin_started) as session:
+    with ExitStack() as cleanup:
+        session = cleanup.enter_context(create_session(settings, output, canceled, on_dolphin_started))
+        prepared = None
+        if settings.model == "o59":
+            prepared = O59Session(manifest)
+            cleanup.callback(prepared.close)
         game = 1
         while not canceled():
             write_game_state(output, "playing", game)
@@ -97,6 +104,7 @@ def run_games(
                 control_path=output / "conditioning.json",
                 session=session,
                 resume=game > 1,
+                o59_session=prepared,
             )
             if canceled():
                 return

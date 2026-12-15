@@ -148,3 +148,32 @@ def test_o59_rejects_invalid_inputs(tmp_path: Path, kind: str) -> None:
     manifest.write_text(json.dumps(data))
     with pytest.raises((ValueError, FileNotFoundError)):
         load_o59(manifest)
+
+
+@torch.inference_mode()
+def test_rematch_matches_fresh_policy_with_pending_predictions() -> None:
+    slot = Slot(0, 2)
+    reused = O59Policy(checkpoint(), (2,), seed=1, backend="cpu", delay=6, replan=3)
+    fresh = O59Policy(checkpoint(), (2,), seed=2, backend="cpu", delay=6, replan=3, player_ids=(1,))
+    try:
+        graph = reused.step
+        for at in range(15):
+            reused.plan_rows({slot: [row(at)]})
+        assert reused.pending is not None
+        reused.restart(2, (1,))
+        assert reused.step is graph
+        assert reused.pending is None
+        assert not reused.inference_seconds
+        for policy in (reused, fresh):
+            policy.set_conditioning(Conditioning(percentile=0.9))
+        for at in range(24):
+            np.testing.assert_array_equal(reused.due_actions()[slot], fresh.due_actions()[slot])
+            for policy in (reused, fresh):
+                policy.plan_rows({slot: [row(at)]})
+        for policy in (reused, fresh):
+            policy.finish_game()
+        np.testing.assert_array_equal(reused.queue, fresh.queue)
+        torch.testing.assert_close(reused.cache.hidden, fresh.cache.hidden)
+    finally:
+        reused.close()
+        fresh.close()

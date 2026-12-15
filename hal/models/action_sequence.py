@@ -423,7 +423,7 @@ class TemporalBlock(nn.Module):
         cos, sin = self.rotary.at(k.shape[2], x.device)
         q = apply_rotary_emb(q, cos[:, -1:], sin[:, -1:]).transpose(1, 2)
         rotated_k = apply_rotary_emb(k.transpose(1, 2), cos, sin).transpose(1, 2)
-        attended = F.scaled_dot_product_attention(q, rotated_k, v)
+        attended = F.scaled_dot_product_attention(q.contiguous(), rotated_k.contiguous(), v.contiguous())
         attended = attended.transpose(1, 2).contiguous().view_as(x)
         x = x + self.scale * self.proj(attended)
         x = x + self.mlp_scale * self.down(F.silu(self.up(self._modulated_norm(x, scale_mlp, shift_mlp))))

@@ -107,6 +107,19 @@ def create_session(
     )
 
 
+class O59Session:
+    """Keep the verified model and traced program until Dolphin exits."""
+
+    def __init__(self, manifest: Path) -> None:
+        self.manifest = manifest
+        self.checkpoint = load_o59(manifest)
+        self.policy: O59Policy | None = None
+
+    def close(self) -> None:
+        if self.policy is not None:
+            self.policy.close()
+
+
 def run_match(
     settings: Settings,
     manifest: Path,
@@ -121,6 +134,7 @@ def run_match(
     control_path: Path | None = None,
     session: Session | None = None,
     resume: bool = False,
+    o59_session: O59Session | None = None,
 ) -> MatchMetrics:
     iso = Path(settings.iso).expanduser().resolve(strict=True)
     if not iso.is_file() or iso.suffix.lower() not in (".iso", ".ciso", ".gcm"):
@@ -128,7 +142,12 @@ def run_match(
     kind = checkpoint_kind(manifest)
     if settings.model != kind:
         raise ValueError("selected model and checkpoint disagree")
-    checkpoint = load_o59(manifest) if kind == "o59" else verified_checkpoint(manifest)
+    if o59_session is not None:
+        if kind != "o59" or manifest != o59_session.manifest:
+            raise ValueError("059 session checkpoint mismatch")
+        checkpoint = o59_session.checkpoint
+    else:
+        checkpoint = load_o59(manifest) if kind == "o59" else verified_checkpoint(manifest)
     delay, replan = settings.timing
     precision = "fp32" if isinstance(checkpoint, O59Checkpoint) else checkpoint.model.decoder_precision
     revision = source_revision()
@@ -179,15 +198,29 @@ def run_match(
     frame_seconds: list[float] = []
     with torch.inference_mode(), ExitStack() as cleanup:
         torch.set_num_threads(1)
-        policy = (
-            O59Policy(checkpoint, ports, seed=seed, backend=backend, delay=delay, replan=replan, player_ids=player_ids)
-            if isinstance(checkpoint, O59Checkpoint)
-            else LocalPolicy(checkpoint, ports, seed=seed, backend=backend, player_ids=player_ids)
-        )
-        cleanup.callback(policy.close)
-        policy.set_conditioning(initial_conditioning)
+        policy: O59Policy | LocalPolicy
+        if o59_session is not None and o59_session.policy is not None:
+            policy = o59_session.policy
+            if (policy.ports, policy.device.type, policy.delay, policy.replan) != (ports, backend, delay, replan):
+                raise ValueError("059 session inference configuration changed")
+            policy.restart(seed, player_ids)
+            policy.set_conditioning(initial_conditioning)
+        else:
+            if isinstance(checkpoint, O59Checkpoint):
+                policy = O59Policy(
+                    checkpoint, ports, seed=seed, backend=backend, delay=delay, replan=replan, player_ids=player_ids
+                )
+                if o59_session is not None:
+                    o59_session.policy = policy
+            else:
+                policy = LocalPolicy(checkpoint, ports, seed=seed, backend=backend, player_ids=player_ids)
+            if o59_session is None:
+                cleanup.callback(policy.close)
+            policy.set_conditioning(initial_conditioning)
+            policy.warmup()
+        if isinstance(policy, O59Policy) and o59_session is not None:
+            cleanup.callback(policy.finish_game)
         history = cleanup.enter_context((output / "conditioning-history.jsonl").open("w", buffering=1))
-        policy.warmup()
         if owns_session:
             cleanup.callback(session.__exit__, None, None, None)
             session.__enter__()

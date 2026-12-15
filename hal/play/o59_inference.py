@@ -188,6 +188,22 @@ class O59Policy:
         self.conditioning = values
         self.return_value = float(np.quantile(self.checkpoint.positive_returns, values.percentile, method="linear"))
 
+    def finish_game(self) -> None:
+        self._accept(wait=True)
+
+    @torch.inference_mode()
+    def restart(self, seed: int, player_ids: tuple[int, ...]) -> None:
+        if type(seed) is not int or seed < 0:
+            raise ValueError("sampling seed must be nonnegative")
+        self.finish_game()
+        self.player_ids = validate_player_ids(player_ids, self.ports, self.model.cfg.player_vocab_size)
+        self.seed = seed
+        self.inference_seconds.clear()
+        self.pending_start = 0
+        # Dolphin requests input before the first observation resets the history.
+        self.queue.fill(0)
+        self.frame, self.last_frame = 0, None
+
     def close(self) -> None:
         try:
             self._accept(wait=True)
