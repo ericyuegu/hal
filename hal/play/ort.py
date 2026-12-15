@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-import onnxruntime as ort
 import torch
 
 from hal.inference.gpu_observations import GpuObservationBatch
@@ -34,6 +33,9 @@ def verify_graph(graph: Path, actor: str) -> None:
 class OrtStep:
     @torch.inference_mode()
     def __init__(self, checkpoint: O59Checkpoint, batch: GpuObservationBatch, backend: str) -> None:
+        import onnxruntime as ort
+
+        self.ort = ort
         provider, self.device = PROVIDERS[backend]
         if provider not in ort.get_available_providers():
             raise RuntimeError(f"{provider} is unavailable")
@@ -61,7 +63,7 @@ class OrtStep:
 
     def reset(self) -> None:
         self.state = [
-            ort.OrtValue.ortvalue_from_numpy(
+            self.ort.OrtValue.ortvalue_from_numpy(
                 np.full(i.shape, -1 if n == 0 else 0, dtype=np.int64 if n < 2 else np.float32)
             )
             for n, i in enumerate(self.inputs)

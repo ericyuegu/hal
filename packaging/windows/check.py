@@ -56,7 +56,7 @@ def check_policy(manifest: Path, fixture: Path, backend: Backend = "ort") -> dic
         if digests[0] != digests[1]:
             raise ValueError("Rematch differs from first game")
         if digests[0] != "6088ea6277482856115739402b3446a20736aa109c4403921942d9f71b36a6f7":
-            raise ValueError(f"Windows disagrees with the CPU reference: {digests[0]}")
+            raise ValueError(f"Planner disagrees with the CPU reference: {digests[0]}")
         return {
             "actor": ACTOR,
             "backend": backend,
@@ -129,7 +129,17 @@ def check_package(slippi: Path, folder: Path, backend: Backend = "ort") -> dict[
             finally:
                 os.close(fd)
     result = check_policy(bundled_manifest("o59"), Path(__file__).with_name("frames.npz"), backend)
-    result.update(source_revision=source_revision(), controller="pipe passed", slippi=version.version)
+    import onnxruntime as ort
+
+    providers = ort.get_available_providers()
+    if sys.platform == "win32" and "DmlExecutionProvider" not in providers:
+        raise RuntimeError("Packaged DirectML runtime missing")
+    result.update(
+        providers=",".join(providers),
+        source_revision=source_revision(),
+        controller="pipe passed",
+        slippi=version.version,
+    )
     return result
 
 

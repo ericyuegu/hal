@@ -19,7 +19,7 @@ from hal.play.o59_inference import ScalarConditioner
 
 
 class Planner(nn.Module):
-    def __init__(self, model: ActionSequenceTransformer, cache: KVCache):
+    def __init__(self, model: ActionSequenceTransformer, cache: KVCache) -> None:
         super().__init__()
         self.model = model
         self.window = cache.window
@@ -47,8 +47,7 @@ class Planner(nn.Module):
             & (updated[:, None, :] >= 0)
         )
         outputs = []
-        for module, kv in zip(model.trunk.blocks, layers[:-1], strict=True):
-            block = module
+        for block, kv in zip(model.trunk.blocks, layers[:-1], strict=True):
             attn = block.attn
             q, k, v = attn.c_attn(rmsnorm(x)).chunk(3, dim=-1)
             shape = (batch, count, attn.n_heads, attn.head_dim)
@@ -86,9 +85,13 @@ class Planner(nn.Module):
         return (indices[:, 8:].int(), updated, next_offset, *outputs, memory)
 
 
+# The PyTorch 2.11 legacy exporter lacks an aten::rms_norm symbolic at opset 18.
+# Keep this local to the export process until the recorded controller test passes natively.
 def norm(g, x, shape, weight, eps):
     from torch.onnx import symbolic_helper
 
+    if not symbolic_helper._is_none(weight):
+        raise ValueError("059 requires unweighted RMS normalization")
     epsilon = symbolic_helper._get_const(eps, "f", "eps")
     sq = g.op("Mul", x, x)
     mean = g.op("ReduceMean", sq, g.op("Constant", value_t=torch.tensor([-1])), keepdims_i=1)
@@ -96,7 +99,7 @@ def norm(g, x, shape, weight, eps):
 
 
 @torch.inference_mode()
-def main():
+def main() -> None:
     torch.set_num_threads(2)
     checkpoint = load_o59(Path("hal/play/o59/o59.json"))
     model = checkpoint.model.eval()

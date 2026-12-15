@@ -179,3 +179,28 @@ def test_rematch_matches_fresh_policy_with_pending_predictions() -> None:
     finally:
         reused.close()
         fresh.close()
+
+
+@pytest.mark.parametrize("backend", ["ort", "cuda", "dml"])
+def test_onnx_rejects_wrong_timing_before_loading_graph(backend: str) -> None:
+    with pytest.raises(ValueError, match="8/4"):
+        O59Policy(checkpoint(), (2,), seed=3, backend=backend, delay=2, replan=1)
+
+
+def test_planner_rejects_modified_graph_and_wrong_actor(tmp_path: Path) -> None:
+    import hashlib
+    import json
+
+    from hal.play.ort import verify_graph
+
+    graph = tmp_path / "plan.onnx"
+    graph.write_bytes(b"plan")
+    graph.with_suffix(".json").write_text(
+        json.dumps({"format": "hal.059.plan.8.4.v1", "actor": "a" * 64, "sha256": hashlib.sha256(b"plan").hexdigest()})
+    )
+    verify_graph(graph, "a" * 64)
+    with pytest.raises(ValueError, match="do not match"):
+        verify_graph(graph, "b" * 64)
+    graph.write_bytes(b"other")
+    with pytest.raises(ValueError, match="do not match"):
+        verify_graph(graph, "a" * 64)

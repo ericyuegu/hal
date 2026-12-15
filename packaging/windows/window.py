@@ -1,4 +1,4 @@
-"""Keep the practice window responsive while the worker loads 059 and drives Dolphin."""
+"""Run local practice on Windows or Linux while a separate process drives Dolphin."""
 
 import json
 import os
@@ -83,6 +83,7 @@ def worker(folder: Path) -> None:
             backend = ENGINES[choice]
             torch.set_num_threads(4)
             settings = load_settings(folder / "settings.json")
+            print(f"Inference: {choice}", flush=True)
 
             def stopped() -> bool:
                 return (folder / "stop").exists()
@@ -118,7 +119,7 @@ class Practice:
         self.file = home / "settings.json"
         self.settings = load_settings(self.file) if self.file.exists() else Settings(model="o59", o59_timing="8/4")
         if self.settings.model != "o59" or self.settings.mode != "play":
-            raise ValueError("Windows practice requires the 059 model and play mode.")
+            raise ValueError("Practice requires the 059 model and play mode.")
         if not Path(self.settings.slippi).is_file():
             self.settings = replace(self.settings, slippi=str(SLIPPI))
         self.process: subprocess.Popen[bytes] | None = None
@@ -143,9 +144,10 @@ class Practice:
         self.character = ttk.Combobox(match, values=list(NAMES), state="readonly", width=38, font=("Segoe UI", 12))
         self.character.current(list(NAMES.values()).index(self.settings.character))
         self.character.pack(fill="x", pady=(6, 12))
+        tk.Label(match, text="Inference", bg="white", fg=INK, font=("Segoe UI", 10, "bold")).pack(anchor="w")
         self.engine = ttk.Combobox(match, values=list(ENGINES), state="readonly", width=38)
         self.engine.current(0)
-        self.engine.pack(fill="x", pady=(0, 10))
+        self.engine.pack(fill="x", pady=(6, 10))
         self.auto = tk.BooleanVar(value=True)
         tk.Checkbutton(
             match, text="Return to character select", variable=self.auto, bg="white", fg=INK, activebackground="white"
@@ -376,7 +378,7 @@ def main() -> None:
                 report.write_text("Checking controller and policy")
                 fixture = ROOT / "Slippi" / EMULATOR
                 result = check_package(
-                    fixture if fixture.exists() else SLIPPI,
+                    Path(os.environ.get("HAL_CHECK_SLIPPI", fixture if fixture.exists() else SLIPPI)),
                     Path(directory),
                     os.environ.get("HAL_CHECK_BACKEND", "ort"),
                 )

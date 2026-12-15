@@ -41,3 +41,15 @@ jobs:
         run: xvfb-run -a python packaging/windows/build.py
       - if: runner.os == 'Windows'
         run: python packaging/windows/build.py
+      - name: Probe DirectML on the Windows runner
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        continue-on-error: true
+        env:
+          HAL_CHECK_BACKEND: dml
+          HAL_CHECK_SLIPPI: ${{ github.workspace }}\Slippi\Slippi Dolphin.exe
+        run: |
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion
+          $p = Start-Process .\dist\HAL\HAL.exe -ArgumentList '--check directml.json' -Wait -PassThru
+          Get-Content .\directml.json
+          exit $p.ExitCode

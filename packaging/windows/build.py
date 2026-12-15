@@ -1,4 +1,4 @@
-"""Freeze HAL with the staged Windows dependencies and run the offline check outside the checkout."""
+"""Freeze HAL with the staged desktop dependencies and run the offline check outside the checkout."""
 
 import json
 import shutil
@@ -60,6 +60,10 @@ def main() -> None:
         shutil.copytree("Slippi", copy / "Slippi")
         if not (copy / "Slippi" / emulator).is_file():
             raise ValueError("Missing emulator fixture")
+        if sys.platform == "linux":
+            subprocess.run(
+                [str(copy / exe), "-m", "hal.sim.pdeathsig_exec", "/usr/bin/true"], cwd=temp, timeout=20, check=True
+            )
         report = Path(temp) / "result.json"
         try:
             task = subprocess.run([str(copy / exe), "--check", str(report)], cwd=temp, timeout=360, check=False)
