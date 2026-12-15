@@ -202,7 +202,8 @@ def test_native_readback_matches_scalar_at_every_stick_byte() -> None:
         ]
     )
     assert actual.dtype == expected.dtype == np.float32
-    np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
+    assert actual.shape == expected.shape
+    assert actual.tobytes() == expected.tobytes()
     # Include float32 values adjacent to half-byte rounding boundaries.
     edges = ((np.arange(-80, 80) + 0.5) / 80).astype(np.float32)
     values = np.concatenate((edges, np.nextafter(edges, np.float32(1)), np.nextafter(edges, np.float32(-1))))
@@ -216,4 +217,5 @@ def test_native_readback_matches_scalar_at_every_stick_byte() -> None:
         ]
     ).reshape(actions.shape)
     assert actual.dtype == expected.dtype == np.float32
-    np.testing.assert_array_equal(actual.view(np.uint32), expected.view(np.uint32))
+    assert actual.shape == expected.shape
+    assert actual.tobytes() == expected.tobytes()
