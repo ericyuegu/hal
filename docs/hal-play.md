@@ -22,7 +22,32 @@ Slippi runs with OpenGL because the tested Vulkan backend reported command-buffe
 
 ## Rebuilding
 
-Use Python 3.14.6, the locked dependencies, PyInstaller requirements under `packaging/hal_play`, the macOS command line developer tools.
+Use Python 3.14.6, the locked dependencies, the PyInstaller requirements under `packaging/hal_play` and the macOS command line developer tools.
+
+To reuse the exact four models and Slippi resources, download [HAL.dmg from v1.5.2](https://github.com/ericyuegu/hal/releases/download/v1.5.2/HAL.dmg) to Downloads. Run these commands from a clean checkout on Apple silicon. The build checks the model catalog, signs the app locally, runs the native self-check and creates a new disk image.
+
+```bash
+set -eu
+image="$HOME/Downloads/HAL.dmg"
+echo "13910086473312a7989073b25b67a4a2b6879cffc2a2742c3372e01da8c63a67  $image" | shasum -a 256 -c -
+stage="$(mktemp -d)"
+mkdir "$stage/assets" "$stage/image"
+hdiutil attach -readonly -nobrowse -mountpoint "$stage/image" "$image"
+app="$stage/image/HAL.app/Contents"
+ditto "$app/Helpers/Slippi Local.app" "$stage/assets/Slippi Local.app"
+cp "$app/Resources/Notices.txt" "$app/Resources/Slippi Local source.tar.gz" "$stage/assets/"
+for model in checkpoint o59 reference u3584; do
+    ditto "$app/Resources/hal/play/$model" "hal/play/$model"
+done
+hdiutil detach "$stage/image"
+uv sync --frozen --python 3.14.6
+uv pip install -r packaging/hal_play/requirements.txt
+export PYTHONPATH=.
+.venv/bin/python -m pytest -q tests/test_hal_play.py -k 'due_actions or u3584 or depth_zero'
+.venv/bin/python packaging/hal_play/build.py --assets "$stage/assets"
+```
+
+### Using the original training artifacts instead
 
 For U3584, stage the sync15-ledge3584 evaluation actor in `hal/play/u3584/actor.pt`. Its SHA-256 must be `6dd71e3aab3266bdccd1a32397a1ac9b164b2e997197432f0783c9514e765e09`. The loader checks both the file hash and the policy hash. This is the penalty arm from training revision `39188aba519e061ae7b190204b8b2aef20e13db0`. The unpenalized arm at the same update has different weights.
 
