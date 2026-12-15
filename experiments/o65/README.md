@@ -84,6 +84,22 @@ Resume with the same world size and layout. Pass the top-level
 This index binds each rank manifest by SHA-256. Retain all rank directories
 and shards together. Each rank has its own simulator, action queues and RNG.
 
+## Ledge penalty
+
+The default penalty is zero. Set `--training.ledge-penalty 0.6` to transfer
+0.6 reward units to the opponent on each qualifying catch. The fourth or
+later catch in a span of 240 frames qualifies if neither player changed
+stocks or percent and the opponent was vulnerable toward center one frame
+before the catch. See [the U3584 results](2026-12-15/README.md) for the
+matched games, checkpoint hashes and the separate U3712 replan comparison.
+
+When branching from an unpenalized checkpoint, pass the parent's full Git
+SHA with `--ledge-parent-sha` and the group index with `--resume`. The new
+catch history starts empty. Incomplete games stay out of episode return
+metrics. For subsequent exact resumes, omit `--ledge-parent-sha` and keep
+the penalty unchanged. The checkpoint restores 240 frames of catch history
+per player and simulator group.
+
 ## Module layout
 
 Run `experiments/065_selfplay_ppo.py train --verify-resume` to check the next
