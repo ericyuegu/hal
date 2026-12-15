@@ -986,6 +986,15 @@ class Session:
             for p in self._matchup.players
             if p.cpu_level > 0
         )
+        # Melee leaves the previous selection in place between games. Wait for
+        # the other automated ports to move their coins before pressing Start.
+        partners_ready = gamestate.menu_state != melee.Menu.CHARACTER_SELECT or all(
+            (state := gamestate.players.get(p.port)) is not None
+            and state.coin_down
+            and state.character == (melee.Character.ZELDA if p.character == melee.Character.SHEIK else p.character)
+            for p in self._matchup.players
+            if not p.uses_adapter and p.port != autostart_port
+        )
         for player in self._matchup.players:
             if player.uses_adapter:
                 continue
@@ -996,7 +1005,7 @@ class Session:
                 stage_selected=self._matchup.stage,
                 cpu_level=player.cpu_level,
                 costume=player.costume,
-                autostart=player.port == autostart_port and cpu_ready,
+                autostart=player.port == autostart_port and cpu_ready and partners_ready,
                 frozen_stadium=self.frozen_stadium,
             )
         if in_sss:

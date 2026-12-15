@@ -44,7 +44,7 @@ struct HALApplication: App {
                         }
                     }
                 }
-        }.windowStyle(.hiddenTitleBar).windowResizability(.contentMinSize)
+        }.windowStyle(.hiddenTitleBar).windowResizability(.contentSize)
         .commands { CommandGroup(replacing: .newItem) {} }
     }
 }

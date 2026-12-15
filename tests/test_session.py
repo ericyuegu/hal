@@ -519,3 +519,24 @@ def test_receiver_disconnect_preserves_cancellation_reason(cancel_on_disconnect:
     expected = session_module.SessionCanceled if cancel_on_disconnect else EnetDisconnected
     with pytest.raises(expected):
         dispatch(True, 1)
+
+
+def test_rematch_waits_for_other_bot_to_change_character() -> None:
+    session = _session(5)
+    session._matchup = Matchup(
+        melee.Stage.DREAMLAND, (PlayerSetup(1, melee.Character.FOX), PlayerSetup(2, melee.Character.FALCO))
+    )
+    session._controllers = {port: Mock(port=port) for port in (1, 2)}
+    session._menu_helpers = {port: Mock() for port in (1, 2)}
+    state = melee.GameState()
+    state.menu_state = melee.Menu.CHARACTER_SELECT
+    state.players = {port: melee.PlayerState() for port in (1, 2)}
+    for character, down, ready in (
+        (melee.Character.FOX, True, False),
+        (melee.Character.FALCO, False, False),
+        (melee.Character.FALCO, True, True),
+    ):
+        state.players[2].character = character
+        state.players[2].coin_down = down
+        session._drive_menus(state)
+        assert session._menu_helpers[1].menu_helper_simple.call_args.kwargs["autostart"] is ready

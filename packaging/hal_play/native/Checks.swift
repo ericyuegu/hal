@@ -60,6 +60,8 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try "#!/bin/sh\nexec /usr/bin/python3 \"$(dirname \"$0\")/worker.py\" \"$@\"\n".write(to: launcher, atomically: true, encoding: .utf8)
     try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: launcher.path)
     let controller = try MatchController(resources: resources, runtime: launcher, directory: root.appendingPathComponent("live settings"))
+    try require(controller.settings.mode == "play" && !controller.settings.uncapped && controller.autoRematch, "practice defaults failed")
+    controller.autoRematch = false
     controller.settings.slippi = "/Applications/Slippi Dolphin.app"; controller.settings.iso = "/tmp/Melee game.ciso"
     func outputs() -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: controller.directory.appendingPathComponent("matches"), includingPropertiesForKeys: nil)) ?? []).sorted { $0.path < $1.path }
@@ -94,6 +96,12 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try require(request["version"] as? Int == 2 && request["player1_identity"] as? String == "rank:MASTER" && request["player2_identity"] as? String == "rank:DIAMOND", "next game identities failed")
     try require(request["player1_sd_stocks"] as? Int == 2 && request["player2_sd_stocks"] as? Int == 1, "stock handicap request failed")
     try require(!controller.waiting && outputs().count == 1 && (try String(contentsOf: first.appendingPathComponent("worker.pid"))) == workerPID, "next game replaced the worker")
+    controller.autoRematch = true
+    controller.settings.character = "FOX"
+    try "{\"version\":1,\"state\":\"waiting\",\"game\":2}".write(to: first.appendingPathComponent("session-state.json"), atomically: true, encoding: .utf8)
+    controller.poll()
+    let automatic = try JSONSerialization.jsonObject(with: Data(contentsOf: first.appendingPathComponent("next-game.json"))) as! [String: Any]
+    try require(!controller.waiting && automatic["revision"] as? Int == 2 && automatic["character"] as? String == "FOX" && outputs().count == 1, "automatic rematch failed")
     controller.stop(rematch: true)
     try wait { outputs().count == 2 && FileManager.default.fileExists(atPath: outputs()[1].appendingPathComponent("dolphin.pid").path) }
     controller.stop()

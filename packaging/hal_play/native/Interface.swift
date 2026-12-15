@@ -31,32 +31,6 @@ struct Card<Content: View>: View {
             .overlay(RoundedRectangle(cornerRadius: 18).stroke(line, lineWidth: 1))
     }
 }
-struct ModeCard: View {
-    let title: String
-    let detail: String
-    let icon: String
-    let selected: Bool
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: icon).font(.system(size: 22, weight: .medium)).foregroundColor(selected ? accent : muted)
-                    .frame(width: 30)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(.system(size: 14, weight: .semibold)).foregroundColor(ink)
-                    Text(detail).font(.system(size: 11)).foregroundColor(muted)
-                }
-                Spacer(minLength: 0)
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 16)).foregroundColor(selected ? accent : muted.opacity(0.4))
-            }.padding(14).frame(maxWidth: .infinity, minHeight: 48)
-                .background(selected ? accent.opacity(0.07) : wash)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? accent.opacity(0.7) : line, lineWidth: 1))
-                .contentShape(RoundedRectangle(cornerRadius: 14))
-        }.buttonStyle(.plain)
-    }
-}
 struct SelectRow: View {
     let label: String
     @Binding var value: String
@@ -127,12 +101,12 @@ struct FileRow: View {
                     .frame(width: 34, height: 38).background(wash).clipShape(RoundedRectangle(cornerRadius: 9))
                 VStack(alignment: .leading, spacing: 5) {
                     Text(title).font(.system(size: 12, weight: .semibold)).foregroundColor(ink)
-                    Text(path.isEmpty ? "Choose a file..." : URL(fileURLWithPath: path).lastPathComponent)
+                    Text(path.isEmpty ? (icon == "macwindow" ? "Select the app" : "ISO, CISO or GCM") : URL(fileURLWithPath: path).lastPathComponent)
                         .font(.system(size: 11)).foregroundColor(path.isEmpty ? accent : muted)
                         .lineLimit(1).truncationMode(.middle)
                 }
                 Spacer(minLength: 2)
-                Image(systemName: "folder").font(.system(size: 12)).foregroundColor(muted)
+                Text(path.isEmpty ? "Choose" : "Change").font(.system(size: 12, weight: .medium)).foregroundColor(accent)
             }.contentShape(Rectangle())
         }.buttonStyle(.plain).help(path.isEmpty ? "Choose \(title)" : path)
             .accessibilityLabel("Choose \(title)")
@@ -168,145 +142,113 @@ struct PercentileField: View {
 }
 struct PlayWindow: View {
     @ObservedObject var controller: MatchController
-    @State private var advanced = false
-    @State private var resetToken = 0
+    @State private var options = false
+    private var practice: Bool { controller.settings.mode == "play" }
+    private var watching: Bool { controller.settings.mode == "watch" }
+
+    private var preferences: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Picker("Mode", selection: $controller.settings.mode) {
+                    Text("Practice").tag("play")
+                    Text("CPU match").tag("cpu")
+                    Text("Watch bots").tag("watch")
+                }.pickerStyle(.segmented).labelsHidden().disabled(controller.running)
+                    .onChange(of: controller.settings.mode) { mode in
+                        if mode == "play" { controller.settings.uncapped = false }
+                        if mode == "cpu" && controller.settings.player1_character == "SHEIK" { controller.settings.player1_character = "CPTFALCON" }
+                    }
+                SelectRow(label: "Model", value: $controller.settings.model,
+                    choices: controller.catalog.models.map { Choice(id: $0.id, title: $0.title, detail: $0.detail) })
+                    .disabled(controller.running)
+                if controller.settings.model == "o59" {
+                    SelectRow(label: "Delay / replan interval (frames)", value: $controller.settings.o59_timing,
+                              choices: ["2/1", "2/2", "3/3", "4/2", "6/3", "8/4"].map { Choice(id: $0, title: $0) })
+                        .disabled(controller.running)
+                }
+                if watching {
+                    SelectRow(label: "Player 1 identity", value: $controller.settings.player1_identity, choices: controller.selectedPolicy.identities)
+                }
+                SelectRow(label: watching ? "Player 2 identity" : "Bot identity", value: $controller.settings.player2_identity, choices: controller.selectedPolicy.identities)
+                Group {
+                    HStack {
+                        Text("Return percentile")
+                        Spacer()
+                        PercentileField(value: $controller.settings.percentile)
+                    }
+                    Slider(value: $controller.settings.percentile, in: 0.1...0.999, step: 0.001)
+                    if controller.settings.model == "o65" {
+                        Text("Lambda  " + String(format: "%.3g", controller.settings.lambda_value))
+                        Slider(value: Binding(get: { log10(controller.settings.lambda_value) },
+                                              set: { controller.settings.lambda_value = pow(10, $0) }), in: -2...2, step: 0.01)
+                    }
+                    if watching {
+                        Stepper("Player 1 stocks to lose: \(controller.settings.player1_sd_stocks)", value: $controller.settings.player1_sd_stocks, in: 0...4)
+                    }
+                    Stepper("Bot stocks to lose: \(controller.settings.player2_sd_stocks)", value: $controller.settings.player2_sd_stocks, in: 0...4)
+                    Toggle("Uncapped speed (muted)", isOn: $controller.settings.uncapped).disabled(controller.running)
+                }
+                Divider()
+                Button { controller.openLogs() } label: { Label("Logs & replays", systemImage: "folder") }
+            }.padding(20)
+        }.frame(width: 330, height: 490).preferredColorScheme(.light).tint(accent)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13).fill(accent)
-                    Text("H").font(.system(size: 29, weight: .black, design: .rounded)).foregroundColor(.white)
-                }.frame(width: 50, height: 50)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("HAL Play").font(.system(size: 29, weight: .semibold)).tracking(-0.9)
-                    Text("Melee   /   Local matches").font(.system(size: 12)).foregroundColor(muted)
-                }
-                Spacer()
-                HStack(spacing: 6) {
-                    Circle().fill(Color(red: 0.4, green: 0.78, blue: 0.6)).frame(width: 5, height: 5)
-                    Text(controller.settings.uncapped ? "UNCAPPED" : "REAL TIME").font(.system(size: 9, weight: .semibold)).tracking(1.3).foregroundColor(muted)
-                }.padding(.horizontal, 12).padding(.vertical, 8).background(wash).clipShape(Capsule())
-            }.padding(.top, 5)
             HStack(spacing: 12) {
-                ModeCard(title: "Play HAL", detail: "Adapter on port 1", icon: "gamecontroller", selected: controller.settings.mode == "play") { controller.settings.mode = "play"; controller.settings.uncapped = false }
-                ModeCard(title: "CPU match", detail: "Bot vs. level 9", icon: "cpu", selected: controller.settings.mode == "cpu") { controller.settings.mode = "cpu" }
-                ModeCard(title: "Watch bots", detail: "HAL vs. HAL", icon: "play.rectangle", selected: controller.settings.mode == "watch") { controller.settings.mode = "watch" }
-            }.disabled(controller.running)
-            ScrollView {
-            HStack(alignment: .top, spacing: 16) {
-                VStack(spacing: 16) {
-                Card(title: "Match") {
-                    SelectRow(label: "Model", value: $controller.settings.model,
-                              choices: controller.catalog.models.map { Choice(id: $0.id, title: $0.title, detail: $0.detail) }).disabled(controller.running)
-                    if controller.settings.model == "o59" {
-                        SelectRow(label: "Delay / replan interval (frames)", value: $controller.settings.o59_timing,
-                                  choices: ["2/1", "2/2", "3/3", "4/2", "6/3", "8/4"].map { Choice(id: $0, title: $0) }).disabled(controller.running)
-                    }
-                    Toggle(isOn: $controller.settings.uncapped) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Uncapped speed").font(.system(size: 13, weight: .semibold))
-                            Text(controller.settings.uncapped ? "Native resolution, audio muted" : "Normal game speed")
-                                .font(.system(size: 11)).foregroundColor(muted)
-                        }
-                    }.toggleStyle(.switch).disabled(controller.running)
-                    if controller.settings.mode != "play" {
-                        SelectRow(label: controller.settings.mode == "cpu" ? "CPU character" : "Player 1", value: $controller.settings.player1_character, choices: controller.catalog.characters)
-                    }
-                    SelectRow(label: controller.settings.mode == "watch" ? "Player 2" : "Bot character", value: $controller.settings.character, choices: controller.catalog.characters)
+                Text("H").font(.system(size: 25, weight: .black, design: .rounded)).foregroundColor(.white)
+                    .frame(width: 42, height: 42).background(accent.gradient).clipShape(RoundedRectangle(cornerRadius: 12))
+                Text("HAL Play").font(.system(size: 25, weight: .bold)).tracking(-0.8)
+                Spacer()
+                if controller.settings.uncapped { Text("Uncapped").foregroundColor(accent) }
+                Button { options.toggle() } label: {
+                    Image(systemName: "slider.horizontal.3").font(.system(size: 16, weight: .medium))
+                        .frame(width: 36, height: 36).background(panel).clipShape(Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Settings").help("Settings")
+                    .popover(isPresented: $options, arrowEdge: .bottom) { preferences }
+            }
+            Card(title: controller.running && !controller.waiting ? "Next game" : practice ? "Practice" : watching ? "Watch bots" : "CPU match") {
+                HStack(spacing: 12) {
+                    SelectRow(label: watching ? "Player 2" : "Bot character", value: $controller.settings.character, choices: controller.catalog.characters)
                     SelectRow(label: "Stage", value: $controller.settings.stage, choices: controller.catalog.stages)
-                    Button { advanced.toggle() } label: { Label("Match options", systemImage: "gearshape").font(.system(size: 11)).foregroundColor(muted) }
-                        .buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
-                        .popover(isPresented: $advanced, arrowEdge: .trailing) {
-                            VStack(alignment: .leading, spacing: 16) {
-                                Text("Starting stock handicap").font(.system(size: 13, weight: .semibold))
-                                Text("Give away stocks before the bots begin playing.").font(.system(size: 11)).foregroundColor(muted)
-                                if controller.settings.mode == "watch" {
-                                    Stepper("Player 1: SD first \(controller.settings.player1_sd_stocks)", value: $controller.settings.player1_sd_stocks, in: 0...4)
-                                }
-                                Stepper("\(controller.settings.mode == "watch" ? "Player 2" : "Bot"): SD first \(controller.settings.player2_sd_stocks)", value: $controller.settings.player2_sd_stocks, in: 0...4)
-                            }.font(.system(size: 12)).padding(20).frame(width: 310).preferredColorScheme(.light)
-                        }
-                }.disabled(controller.running && !controller.waiting)
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: controller.settings.mode == "play" ? "cable.connector" : "person.2")
-                        .font(.system(size: 14)).foregroundColor(accent.opacity(0.85)).frame(width: 20)
-                    Text(controller.settings.mode == "play" ? "Choose your character in Dolphin. Your adapter controls port 1." : controller.settings.mode == "cpu" ? "HAL plays a level 9 CPU on port 1." : "Each bot samples its own actions from the selected model.")
-                        .font(.system(size: 12)).foregroundColor(muted).lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-                }.padding(.horizontal, 10).padding(.top, 3)
                 }
-                VStack(spacing: 16) {
-                    Card(title: "Game files") {
-                        FileRow(title: "Slippi Dolphin", path: controller.settings.slippi, icon: "app") { controller.chooseFile(slippi: true) }
-                        Rectangle().fill(line).frame(height: 1)
-                        FileRow(title: "Melee disc image", path: controller.settings.iso, icon: "opticaldisc") { controller.chooseFile(slippi: false) }
-                    }.disabled(controller.running)
-                    Card(title: "Bot settings") {
-                        VStack(spacing: 8) {
-                            HStack {
-                                Text("u").font(.system(size: 12, weight: .semibold))
-                                Text("Return percentile").font(.system(size: 11)).foregroundColor(muted)
-                                Spacer()
-                                PercentileField(value: $controller.settings.percentile, resetToken: resetToken)
-                            }
-                            Slider(value: $controller.settings.percentile, in: 0.1...0.999, step: 0.001).tint(accent)
-                                .accessibilityLabel("Return percentile u")
-                                .help("Adjust during play. Newly planned actions use the updated value.")
-                        }
-                        if controller.settings.model == "o65" {
-                        VStack(spacing: 8) {
-                            HStack {
-                                Text("λ").font(.system(size: 12, weight: .semibold))
-                                Text("Lambda").font(.system(size: 11)).foregroundColor(muted)
-                                Spacer()
-                                Text(controller.settings.model != "o65" ? "Not used" : String(format: "%.3g", controller.settings.lambda_value))
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            }
-                            Slider(value: Binding(get: { log10(controller.settings.lambda_value) },
-                                                  set: { controller.settings.lambda_value = pow(10, $0) }), in: -2...2, step: 0.01)
-                                .tint(accent).accessibilityLabel("Lambda, logarithmic scale")
-                                .help("0.01 to 100, on a logarithmic scale. Available with O65.")
-                        }
-                        }
-                        HStack {
-                            Text("Adjust while the match runs.")
-                                .font(.system(size: 10)).foregroundColor(muted)
-                            Spacer()
-                            Button("Reset") { controller.settings.percentile = 0.95; controller.settings.lambda_value = 1.0; resetToken += 1 }
-                                .buttonStyle(.plain).font(.system(size: 10, weight: .medium)).foregroundColor(muted)
-                        }
+                if practice {
+                    HStack {
+                        Label("Port 1", systemImage: "gamecontroller").foregroundColor(muted)
+                        Spacer()
+                        Toggle("Auto rematch", isOn: $controller.autoRematch).toggleStyle(.switch).controlSize(.small)
+                    }.font(.system(size: 12))
+                } else {
+                    SelectRow(label: watching ? "Player 1" : "Level 9 CPU", value: $controller.settings.player1_character, choices: controller.catalog.characters.filter { watching || $0.id != "SHEIK" })
+                }
+            }
+            Card(title: "Game files") {
+                FileRow(title: "Slippi Dolphin", path: controller.settings.slippi, icon: "macwindow") { controller.chooseFile(slippi: true) }
+                Divider()
+                FileRow(title: "Melee disc image", path: controller.settings.iso, icon: "opticaldisc") { controller.chooseFile(slippi: false) }
+            }.disabled(controller.running)
+            HStack(spacing: 12) {
+                if controller.running && !controller.waiting {
+                    Button("End session") { controller.stop() }.buttonStyle(ActionStyle()).disabled(controller.stopping)
+                } else {
+                    if controller.waiting {
+                        Button("End session") { controller.stop() }.buttonStyle(ActionStyle()).disabled(controller.stopping)
                     }
-                    Card(title: "Player identity") {
-                        if controller.settings.mode == "watch" {
-                            SelectRow(label: "Player 1", value: $controller.settings.player1_identity, choices: controller.selectedPolicy.identities)
-                        }
-                        SelectRow(label: controller.settings.mode == "watch" ? "Player 2" : "Bot", value: $controller.settings.player2_identity, choices: controller.selectedPolicy.identities)
-                        Text("Choose a rank or connect code before starting the next game.")
-                            .font(.system(size: 11)).foregroundColor(muted)
-                    }.disabled(controller.running && !controller.waiting)
+                    Button { controller.start() } label: {
+                        Label(controller.waiting ? "Play again" : practice ? "Start practice" : "Start match", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }.buttonStyle(ActionStyle(prominent: true)).disabled(!controller.ready || controller.stopping).keyboardShortcut(.return, modifiers: .command)
+                }
+                if controller.running && !controller.waiting {
+                    Text(controller.status).font(.system(size: 12)).foregroundColor(muted).lineLimit(2)
                 }
             }
+            if controller.failed || controller.waiting || (!controller.running && controller.status.contains("fps")) {
+                Text(controller.status).font(.system(size: 12)).foregroundColor(controller.failed ? .red : muted).textSelection(.enabled)
             }
-            Rectangle().fill(line).frame(height: 1)
-            HStack(spacing: 8) {
-                if controller.running { ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 12) }
-                else { Circle().fill(controller.failed ? .red : muted).frame(width: 6, height: 6) }
-                Text(!controller.ready && !controller.running ? controller.readinessMessage : controller.status)
-                    .font(.system(size: 12)).foregroundColor(controller.failed ? .red : muted).lineLimit(2)
-                Spacer()
-            }.frame(minHeight: 18)
-            HStack(spacing: 10) {
-                Button { controller.openLogs() } label: { Label("Logs & replays", systemImage: "folder") }
-                    .buttonStyle(.plain).font(.system(size: 11)).foregroundColor(muted)
-                Spacer()
-                Button { controller.stop() } label: { Text("Stop") }.buttonStyle(ActionStyle()).disabled(!controller.running || controller.stopping)
-                Button { controller.stop(rematch: true) } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(ActionStyle()).disabled(!controller.ready || controller.stopping).help("Rematch").accessibilityLabel("Rematch")
-                Button { controller.start() } label: {
-                    Label(controller.waiting ? "Start next game" : controller.settings.mode == "watch" ? "Start watching" : "Start match", systemImage: "play.fill").frame(minWidth: 115)
-                }.buttonStyle(ActionStyle(prominent: true)).disabled(!controller.ready || (controller.running && !controller.waiting)).keyboardShortcut(.return, modifiers: .command)
-            }
-        }.padding(24)
-            .frame(minWidth: 720, idealWidth: 800, maxWidth: .infinity, minHeight: 600, idealHeight: 850, maxHeight: .infinity)
-            .background(wash).foregroundColor(ink)
+        }.padding(24).padding(.top, 8)
+            .frame(width: 520).background(wash).foregroundColor(ink)
             .preferredColorScheme(.light).tint(accent)
             .onChange(of: controller.settings) { _ in controller.settingsChanged() }
     }

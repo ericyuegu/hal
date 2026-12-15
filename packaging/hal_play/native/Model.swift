@@ -64,10 +64,10 @@ enum SettingsError: LocalizedError {
 }
 struct PlaySettings: Codable, Equatable {
     var version = 6
-    var uncapped = true
+    var uncapped = false
     var slippi = ""
     var iso = ""
-    var mode = "cpu"
+    var mode = "play"
     var character = "FOX"
     var player1_character = "CPTFALCON"
     var player1_sd_stocks = 0
@@ -126,6 +126,7 @@ final class MatchController: ObservableObject {
     @Published var running = false
     @Published var stopping = false
     @Published var waiting = false
+    @Published var autoRematch = true
     private var completedGame = 0
     private var requestedGame = 0
     @Published var failed = false
@@ -152,7 +153,7 @@ final class MatchController: ObservableObject {
         identityIDs = Dictionary(uniqueKeysWithValues: catalog.models.map { ($0.id, Set($0.identities.map(\.id))) })
         settings = try PlaySettings.load(directory.appendingPathComponent("settings.json"), catalog: catalog)
         let local = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Slippi Local.app")
-        if settings.slippi.isEmpty && FileManager.default.fileExists(atPath: local.path) { settings.slippi = local.path }
+        if (settings.slippi.isEmpty || !FileManager.default.fileExists(atPath: settings.slippi)) && FileManager.default.fileExists(atPath: local.path) { settings.slippi = local.path }
         let installed = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Slippi Launcher/netplay/Slippi Dolphin.app")
         if settings.slippi.isEmpty && FileManager.default.fileExists(atPath: installed.path) { settings.slippi = installed.path }
     }
@@ -208,6 +209,7 @@ final class MatchController: ObservableObject {
 
     func chooseFile(slippi: Bool) {
         let panel = NSOpenPanel()
+        if slippi { panel.directoryURL = Bundle.main.bundleURL.deletingLastPathComponent() }
         panel.title = slippi ? "Choose Slippi Dolphin" : "Choose your Melee disc image"
         panel.canChooseDirectories = false; panel.canChooseFiles = true; panel.allowsMultipleSelection = false
         panel.treatsFilePackagesAsDirectories = false
@@ -324,7 +326,10 @@ final class MatchController: ObservableObject {
                     let nextWaiting = state.state == "waiting" && state.game > requestedGame
                     if waiting != nextWaiting {
                         waiting = nextWaiting
-                        if waiting { updateStatus(resultText() ?? "Game finished. Choose the next matchup.") }
+                        if waiting {
+                            updateStatus(resultText() ?? "Game finished")
+                            if autoRematch && settings.mode == "play" && ready { start(); return }
+                        }
                     }
                     if waiting { return }
                 }

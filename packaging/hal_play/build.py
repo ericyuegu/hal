@@ -56,7 +56,7 @@ def main() -> None:
         info = plistlib.load(source)
     info["CFBundleExecutable"] = "HAL Play"
     info["CFBundleIconFile"] = "HALPlay.icns"
-    info["NSHumanReadableCopyright"] = "HAL Play, personal build"
+    info["NSHumanReadableCopyright"] = "HAL Play, Mac test build"
     with plist_path.open("wb") as target:
         plistlib.dump(info, target)
     # PyInstaller signs its entry executable with the bundle Info.plist hash.
