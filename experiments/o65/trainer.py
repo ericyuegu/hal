@@ -1160,12 +1160,17 @@ class Trainer:
                 won = result.stocks[1 - side_index] > result.stocks[side_index]
                 wins, count = completed.get(player.anchor, (0, 0))
                 completed[player.anchor] = (wins + int(won), count + 1)
+        if sync.world_size() > 1:
+            results = sync.global_sum(
+                torch.tensor([completed.get(i, (0, 0)) for i in range(4)], device=ids.device)
+            ).tolist()
+            completed = {slot: (won, n) for slot, (won, n) in enumerate(results) if n}
         self.anchor_win_history.append(completed)
         self.anchor_win_history = self.anchor_win_history[-32:]
         anchors = sorted(
             set(self.engine.anchors) | set(completed) | {key for row in self.anchor_win_history for key in row}
         )
-        exposure = (
+        exposure = sync.global_sum(
             torch.stack(
                 [
                     torch.cat(
@@ -1174,9 +1179,7 @@ class Trainer:
                     for anchor in anchors
                 ]
             )
-            .cpu()
-            .tolist()
-        )
+        ).tolist()
         metrics: dict[str, float] = {
             f"gameplay/anchor{slot}_weights_update": float(update) for slot, update in self.slot_updates.items()
         }
@@ -1267,7 +1270,7 @@ class Trainer:
 
     @torch.no_grad()
     def collapse_metrics(self, rollout: Rollout) -> dict[str, float]:
-        histogram = action_state_histogram(rollout.table, rollout.ids)
+        histogram = sync.global_sum(action_state_histogram(rollout.table, rollout.ids))
         slot_metrics: dict[str, float] = {}
         if self.exploiters:
             histograms = (

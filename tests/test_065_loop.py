@@ -1431,7 +1431,10 @@ def _sync_worker(rank: int, root: Path) -> None:
         run.run_update()
         sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
         assert run.actor_steps > 0 and torch.count_nonzero(run.policy.model.logits) > 0
-        manifest = exp.save_checkpoint(run, root / f"rank-{rank}", PROVENANCE)
+        manifest = exp.save_checkpoint(run, root / f"rank-{rank}" / "checkpoints", PROVENANCE)
+        torch.distributed.barrier()
+        index = root / manifest.name
+        assert exp.rank_checkpoint(index, rank, 2) == manifest
         expected, _ = run.run_update()
         sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
         resumed = make()
@@ -1444,8 +1447,14 @@ def _sync_worker(rank: int, root: Path) -> None:
             (run.critic_optimizer, resumed.critic_optimizer),
         ):
             torch.testing.assert_close(a.state_dict(), b.state_dict(), atol=0, rtol=0)
+        torch.distributed.barrier()
         if rank == 1:
             run.policy.model.logits.detach().add_(1)
+            with manifest.open("a") as f:
+                f.write(" ")
+        torch.distributed.barrier()
+        with pytest.raises(ValueError, match="does not match rank manifests"):
+            exp.rank_checkpoint(index, rank, 2)
         with pytest.raises(ValueError, match="differ across PPO ranks"):
             sync.verify_replicas(run.policy.model, run.update, run.actor_steps)
     finally:
@@ -1492,3 +1501,37 @@ def test_four_frame_schedule_skips_unused_decodes_and_reference_slots() -> None:
         torch.testing.assert_close(old.old.actions, new.old.actions, rtol=0, atol=0)
         torch.testing.assert_close(old.reference.log_probs, new.reference.log_probs, rtol=0, atol=0)
         torch.testing.assert_close(dense.policy.model.state_dict(), compact.policy.model.state_dict(), rtol=0, atol=0)
+
+
+def test_group_opponents_keeps_all_logical_games_and_slots() -> None:
+    roles = exp.self_play_heavy_opponent_slots(64)
+    order = exp.group_opponents(16, 64)
+    assert sorted(order) == list(range(1024))
+    for slot in range(4):
+        assigned = [roles[i % 64] for i in order[slot * 256 : (slot + 1) * 256]]
+        assert set(assigned) == {None, slot}
+        assert assigned.count(slot) == (64 if slot == 0 else 32)
+    with pytest.raises(ValueError, match="four equal"):
+        exp.group_opponents(6, 64)
+
+
+def test_grouped_rollout_matches_logical_actions_across_resets() -> None:
+    def play(grouped: bool) -> dict[int, torch.Tensor]:
+        policy = ToyPolicy()
+        order = exp.group_opponents(4, 8) if grouped else tuple(range(32))
+        shards = tuple(FakeShard(order[i : i + 8], length=67, timeout=True) for i in range(0, 32, 8))
+        engine = exp.RolloutEngine(
+            (shards,),
+            policy,
+            sampler(),
+            {i: policy.frozen_copy() for i in range(4)},
+            lane_layout="self_play_heavy",
+            grouped_opponents=grouped,
+        )
+        engine.initialize()
+        assert engine.lane_roles == dict(enumerate(exp.self_play_heavy_opponent_slots(8) * 4))
+        rollout = engine.collect(0)
+        table = rollout.table
+        return {match: table.store.actions[:, lane] for lane, match in enumerate(order)}
+
+    torch.testing.assert_close(play(True), play(False), atol=0, rtol=0)

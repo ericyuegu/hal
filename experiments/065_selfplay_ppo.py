@@ -38,6 +38,7 @@ from experiments.o65.checkpoint import _state_hash
 from experiments.o65.checkpoint import _update_tensors
 from experiments.o65.checkpoint import capture_checkpoint
 from experiments.o65.checkpoint import critic_metadata
+from experiments.o65.checkpoint import rank_checkpoint
 from experiments.o65.checkpoint import restore_checkpoint
 from experiments.o65.checkpoint import restore_exploiters
 from experiments.o65.checkpoint import restore_league
@@ -133,6 +134,7 @@ from experiments.o65.rollout import ShardTiming
 from experiments.o65.rollout import SimulatorShard
 from experiments.o65.rollout import concatenate_shard_frames
 from experiments.o65.rollout import encode_native_pool
+from experiments.o65.rollout import group_opponents
 from experiments.o65.rollout import opponent_slots
 from experiments.o65.rollout import self_play_heavy_opponent_slots
 from experiments.o65.sampling import Episode
@@ -499,6 +501,7 @@ class NativeCli:
     publication: self_play_publication.Args | None = None
     fixed_percentile: float | None = None
     fixed_lambda: float | None = None
+    grouped_opponents: bool = False
     profile_update: int | None = None
     fixed_delay: int | None = None
     matchup: tuple[int, int] | None = None
@@ -511,6 +514,8 @@ class NativeCli:
         validate_decoder_precision(self.decoder_precision)
         if type(self.trace_matches) is not int or self.trace_matches < 0:
             raise ValueError("trace matches must be a nonnegative integer")
+        if self.grouped_opponents and self.training.lane_layout != "self_play_heavy":
+            raise ValueError("opponent grouping requires self-play-heavy lanes")
         if self.profile_update is not None and (
             not 1 <= self.profile_update <= self.updates or torch.device(self.device).type != "cuda"
         ):
@@ -558,9 +563,7 @@ def train_native(config: NativeCli) -> None:
             config,
             cpus=tuple(config.cpus[i] for i in local),
             output=config.output / subdir,
-            resume=None
-            if config.resume is None
-            else config.resume.parent / subdir / "checkpoints" / config.resume.name,
+            resume=None if config.resume is None else rank_checkpoint(config.resume, rank, size),
             compile_cache=None if config.compile_cache is None else config.compile_cache / subdir,
             training=dataclasses.replace(
                 training,
@@ -570,6 +573,8 @@ def train_native(config: NativeCli) -> None:
         )
         _train_rank(per_rank)
         torch.distributed.barrier()
+        if not config.verify_only:
+            rank_checkpoint(config.output / f"update-{config.updates:08d}.json", rank, size)
     finally:
         torch.distributed.destroy_process_group()
 
@@ -655,11 +660,17 @@ def _train_rank(config: NativeCli) -> None:
             resources.callback(cache.save)
         groups = []
         matches = len(config.cpus) * config.matches_per_shard
+        total = matches * sync.world_size()
+        layout = (
+            group_opponents(len(config.cpus) * sync.world_size(), config.matches_per_shard)
+            if config.grouped_opponents
+            else tuple(range(total))
+        )
         for group in range(config.groups):
-            next_match = (group * sync.world_size() + sync.rank()) * matches
+            next_match = sync.rank() * matches
             shards: list[NativeSimulatorShard] = []
             for cpu in config.cpus:
-                ids = tuple(range(next_match, next_match + config.matches_per_shard))
+                ids = tuple(group * total + i for i in layout[next_match : next_match + config.matches_per_shard])
                 shard = NativeSimulatorShard(
                     config.data_dir, ids, cpu=cpu, device=policy.device, max_frame=config.max_frame
                 )
@@ -680,6 +691,7 @@ def _train_rank(config: NativeCli) -> None:
             EpisodeSampler(sampling, schedule, CounterRng(config.training.seed)),
             {0: policy.frozen_copy()},
             lane_layout=config.training.lane_layout,
+            grouped_opponents=config.grouped_opponents,
         )
         trainer = Trainer(engine, config.training)
         head_start = None

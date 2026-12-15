@@ -413,6 +413,23 @@ def self_play_heavy_opponent_slots(lanes: int) -> tuple[int | None, ...]:
     return tuple(roles)
 
 
+def group_opponents(shards: int, lanes: int) -> tuple[int, ...]:
+    """Group the four frozen policies into quarters without changing logical match IDs."""
+    if shards < 4 or shards % 4 or lanes < 4:
+        raise ValueError("opponent grouping requires four equal sets of shards")
+    roles = self_play_heavy_opponent_slots(lanes) * shards
+    live = iter(i for i, role in enumerate(roles) if role is None)
+    quarter = len(roles) // 4
+    result: list[int] = []
+    for slot in range(4):
+        frozen = [i for i, role in enumerate(roles) if role == slot]
+        if len(frozen) > quarter:
+            raise ValueError("too many frozen opponents for one quarter")
+        result.extend(frozen)
+        result.extend(next(live) for _ in range(quarter - len(frozen)))
+    return tuple(result)
+
+
 def concatenate_shard_frames(frames: Sequence[ShardFrames]) -> ShardFrames:
     if not frames:
         raise ValueError("shard frames must be nonempty")
@@ -440,6 +457,7 @@ class RolloutEngine:
         anchors: dict[int, LoopPolicy],
         *,
         lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only"] = "anchor_heavy",
+        grouped_opponents: bool = False,
     ) -> None:
         if not groups or any(not group or any(not shard.match_ids for shard in group) for group in groups):
             raise ValueError("rollout groups and shards must be nonempty")
@@ -492,6 +510,15 @@ class RolloutEngine:
             for shard in group
             for match, role in zip(shard.match_ids, layout(len(shard.match_ids)), strict=True)
         }
+        if grouped_opponents:
+            lanes = len(groups[0][0].match_ids)
+            if lane_layout != "self_play_heavy" or any(
+                len(shard.match_ids) != lanes for group in groups for shard in group
+            ):
+                raise ValueError("opponent grouping requires equal self-play-heavy shards")
+            # Physical lanes have moved. The original lane still determines the opponent and seed.
+            roles = self_play_heavy_opponent_slots(lanes)
+            self.lane_roles = {match: roles[match % lanes] for match in ids}
         self.locations = {
             match: (group, lane)
             for group, matches in enumerate(self.group_matches)
