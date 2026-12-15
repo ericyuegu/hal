@@ -1320,6 +1320,8 @@ class RolloutEngine:
             if isinstance(self.policy, TransformerPolicy):
                 table.allocate_evaluation(self.policy.model)
         table.store = store
+        table.first_new = lengths
+        table.ledge_cost = None
         table.reset()
         pending = torch.full((2 * len(matches),), -1, dtype=torch.long, device=self.policy.device)
         resets = timeouts = frames_stepped = 0

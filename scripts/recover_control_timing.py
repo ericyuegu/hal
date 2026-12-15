@@ -130,7 +130,7 @@ def evaluate_wave(
     runtime: RuntimeConfig,
     cell: Cell,
     wave: int,
-    output: Path,
+    session: SessionConfig,
     *,
     driver: WaveDriver = run_matches_vec,
 ) -> list[MatchRow]:
@@ -139,7 +139,7 @@ def evaluate_wave(
     # current harness assigns local slots 0..7 again for this complete wave.
     factory = PolicyFactory(policy, runtime, cell, next_wave=wave)
     boots = driver(
-        default_session_cfg(output / "replays", instant_match_restart=True),
+        replace(session, instant_match_restart=True),
         matches,
         factory,
         max_frames=FRAMES,
@@ -245,7 +245,8 @@ def recover(args: Args) -> None:
         for wave in waves:
             for attempt in range(1, 6):
                 attempt_dir = output / f"wave_{wave:02d}" / f"attempt_{attempt:02d}"
-                replacement = evaluate_wave(policy, runtime, cell, wave, attempt_dir)
+                session = default_session_cfg(attempt_dir / "replays")
+                replacement = evaluate_wave(policy, runtime, cell, wave, session)
                 local_schedule = schedule[wave * WAVE_SIZE : (wave + 1) * WAVE_SIZE]
                 complete = not missing_waves(replacement, local_schedule)
                 record: dict[str, object] = {"wave": wave, "attempt": attempt, "seed": wave, "complete": complete}

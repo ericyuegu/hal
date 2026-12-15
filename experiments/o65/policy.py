@@ -316,6 +316,8 @@ class DenseRollout:
         self.players = store.records.shape[1] * 2
         capacity = (ticks + ticks // 64 + 1) * self.players
         self.store = store
+        self.first_new = torch.zeros_like(store.lengths)
+        self.ledge_cost: Tensor | None = None
         self.device = store.records.device
         self.integers = torch.zeros(capacity, 18, dtype=torch.long, device=self.device)
         self.conditions = torch.zeros(capacity, 4, device=self.device)

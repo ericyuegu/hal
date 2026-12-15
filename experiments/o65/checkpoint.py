@@ -83,12 +83,16 @@ def _environment() -> dict[str, str]:
     }
 
 
-def _configuration_identity(trainer: Trainer) -> dict[str, object]:
+def _configuration_identity(trainer: Trainer, *, before_ledge: bool = False) -> dict[str, object]:
     engine = trainer.engine
     model = trainer.policy.model
     schema = [(name, tuple(value.shape), str(value.dtype)) for name, value in model.state_dict().items()]
     training = dataclasses.asdict(trainer.config)
     del training["deterministic"]
+    if before_ledge or not trainer.config.ledge_penalty:
+        del training["ledge_penalty"]
+    else:
+        training["ledge_rule"] = "four_in_240_unchanged_center_vulnerable_v1"
     # Original O65 checkpoints charged KL in the return.
     if not training["actor_only_kl"]:
         del training["actor_only_kl"]
@@ -120,8 +124,10 @@ def _configuration_identity(trainer: Trainer) -> dict[str, object]:
     return identity
 
 
-def _configuration_digest(trainer: Trainer) -> str:
-    return hashlib.sha256(json.dumps(_configuration_identity(trainer), sort_keys=True).encode()).hexdigest()
+def _configuration_digest(trainer: Trainer, *, before_ledge: bool = False) -> str:
+    return hashlib.sha256(
+        json.dumps(_configuration_identity(trainer, before_ledge=before_ledge), sort_keys=True).encode()
+    ).hexdigest()
 
 
 def critic_metadata(trainer: Trainer) -> dict[str, str | int]:
@@ -211,6 +217,8 @@ def capture_checkpoint(trainer: Trainer, provenance: dict[str, str]) -> Checkpoi
         "cuda_rng": _cuda_rng(),
         "counter_rng": {"seed": engine.sampler.rng.seed, "key": engine.sampler.rng.key},
     }
+    if trainer.ledge_history:
+        state["ledge_history_v1"] = trainer.ledge_history
     if trainer.exploiters:
         state["exploiters"] = {
             "format": "hal.o65.exploiters.v1",
@@ -567,13 +575,26 @@ def restore_exploiters(trainer: Trainer, saved: dict[str, object]) -> None:
     trainer.warmup_slot_histograms.copy_(histograms)
 
 
-def restore_checkpoint(trainer: Trainer, manifest_path: Path, provenance: dict[str, str]) -> None:
+def restore_checkpoint(
+    trainer: Trainer, manifest_path: Path, provenance: dict[str, str], *, ledge_parent_sha: str | None = None
+) -> None:
     manifest = read_training_manifest(manifest_path)
     if manifest["version"] != CHECKPOINT_VERSION:
         raise ValueError(f"exact resume requires training checkpoint version {CHECKPOINT_VERSION}")
-    if manifest["configuration_sha256"] != _configuration_digest(trainer):
+    # A reward branch must still match the exact parent recipe and binaries.
+    branch = ledge_parent_sha is not None
+    expected = provenance
+    if ledge_parent_sha is not None:
+        if (
+            not trainer.config.ledge_penalty
+            or len(ledge_parent_sha) != 40
+            or any(c not in "0123456789abcdef" for c in ledge_parent_sha)
+        ):
+            raise ValueError("expected a ledge treatment and pinned parent SHA")
+        expected = dict(provenance, git_sha=ledge_parent_sha)
+    if manifest["configuration_sha256"] != _configuration_digest(trainer, before_ledge=branch):
         raise ValueError("resume configuration mismatch")
-    if manifest["environment"] != _environment() or manifest["provenance"] != provenance:
+    if manifest["environment"] != _environment() or manifest["provenance"] != expected:
         raise ValueError("resume environment or checkpoint mismatch")
     paths: dict[str, Path] = {}
     for shard in manifest["shards"]:
@@ -597,6 +618,19 @@ def restore_checkpoint(trainer: Trainer, manifest_path: Path, provenance: dict[s
         or saved["update"] != manifest["update"]
     ):
         raise ValueError("checkpoint shard identity mismatch")
+    history = saved.get("ledge_history_v1")
+    if trainer.ledge_history and not branch:
+        if (
+            not isinstance(history, list)
+            or len(history) != len(trainer.ledge_history)
+            or any(
+                not isinstance(value, Tensor) or value.shape != template.shape or value.dtype != torch.bool
+                for value, template in zip(history, trainer.ledge_history, strict=True)
+            )
+        ):
+            raise ValueError("invalid ledge history")
+    elif "ledge_history_v1" in saved:
+        raise ValueError("unexpected ledge history")
     histogram = saved.get("warmup_action_histogram")
     if (
         not isinstance(histogram, Tensor)
@@ -638,7 +672,7 @@ def restore_checkpoint(trainer: Trainer, manifest_path: Path, provenance: dict[s
             for pair in partial
         )
         or len(set(partial)) != len(partial)
-        or (partial and not trainer.config.head_start_frames)
+        or (partial and not trainer.config.head_start_frames and not trainer.config.ledge_penalty)
     ):
         raise ValueError("invalid checkpoint partial episodes")
     counter = saved.get("counter_rng")
@@ -721,6 +755,15 @@ def restore_checkpoint(trainer: Trainer, manifest_path: Path, provenance: dict[s
     trainer.warmup_action_histogram.copy_(histogram)
     trainer.episode_metrics = saved["episode_metrics"]
     trainer.partial_episodes = set(cast(list[tuple[int, int]], partial))
+    if branch:
+        # A partial game spans two reward definitions. Exclude it from return diagnostics.
+        trainer.partial_episodes.update(trainer.episode_metrics)
+        trainer.episode_metrics.clear()
+        for tensor in trainer.ledge_history:
+            tensor.zero_()
+    elif trainer.ledge_history:
+        for dst, src in zip(trainer.ledge_history, history, strict=True):
+            dst.copy_(src)
     trainer.anchor_win_history = saved["anchor_win_history"]
     trainer.memory.first_checked, trainer.memory.actor_checked, trainer.memory.peaks = saved["memory_guard"]
     trainer.policy.clear_caches()
@@ -846,6 +889,7 @@ def _resume_state_hashes(trainer: Trainer) -> dict[str, str]:
                 trainer.warmup_moments,
                 trainer.warmup_action_histogram,
                 trainer.episode_metrics,
+                trainer.ledge_history,
                 sorted(trainer.partial_episodes),
                 trainer.anchor_win_history,
                 trainer.memory.first_checked,

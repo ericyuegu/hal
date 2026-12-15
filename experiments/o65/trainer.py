@@ -18,6 +18,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from experiments.o65 import ledge
 from experiments.o65 import sync
 from experiments.o65.league import LeagueEntry
 from experiments.o65.league import Learner
@@ -90,6 +91,7 @@ class TrainConfig:
     # A 30-second half-life covers about one stock exchange.
     gamma: float = 2 ** (-1 / 1800)
     damage_reward: float = 0.0
+    ledge_penalty: float = 0.0
     lane_layout: Literal["anchor_heavy", "self_play_heavy", "reference_only"] = "anchor_heavy"
     league_selection: Literal["pfsp", "latest", "exploiters"] = "pfsp"
     exploiter_stagger: int = 64
@@ -181,7 +183,13 @@ class TrainConfig:
         if type(self.max_league_size) is not int or self.max_league_size < 5:
             # Eviction protects pi_ref and three milestones and must keep the new entry.
             raise ValueError("league must hold pi_ref, three milestones and one evictable entry")
-        for name in ("pfsp_power", "opponent_weight_power", "value_loss_coefficient", "damage_reward"):
+        for name in (
+            "pfsp_power",
+            "opponent_weight_power",
+            "value_loss_coefficient",
+            "damage_reward",
+            "ledge_penalty",
+        ):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
                 raise ValueError(f"{name} must be finite and nonnegative")
@@ -500,7 +508,13 @@ def training_frame_rewards(table: DenseRollout, ids: Tensor, damage_weight: floa
     if bool((valid & (stored != expected)).any()):
         raise ValueError("stored stock reward disagrees with stock columns and student side")
     net_damage = damage.gather(-1, 1 - side).squeeze(-1) - damage.gather(-1, side).squeeze(-1)
-    return torch.where(valid, stored + damage_weight * net_damage, 0)
+    reward = stored + damage_weight * net_damage
+    if table.ledge_cost is not None:
+        meta = table.integers[ids]
+        at = meta[:, START, None] + meta[:, LENGTH, None] + torch.arange(4, device=ids.device)
+        costs = table.ledge_cost[at.clamp_max(len(table.ledge_cost) - 1), meta[:, LANE, None]]
+        reward += (costs.gather(-1, 1 - side) - costs.gather(-1, side)).squeeze(-1)
+    return torch.where(valid, reward, 0)
 
 
 @torch.no_grad()
@@ -641,6 +655,11 @@ class Trainer:
         self.policy = engine.policy
         self.reference = engine.anchors[0]
         self.config = config
+        self.ledge_history = (
+            [ledge.history(len(group), self.policy.device) for group in engine.group_matches]
+            if config.ledge_penalty
+            else []
+        )
         actor_ids = {id(p) for p in self.policy.actor_parameters()}
         critic_ids = {id(p) for p in self.policy.critic_parameters()}
         if not actor_ids or not critic_ids or actor_ids & critic_ids:
@@ -1903,9 +1922,19 @@ class Trainer:
         with self.memory.phase("rollout"):
             rollout = self.engine.collect(self.update)
         with self.memory.phase("preparation"):
+            if self.config.ledge_penalty:
+                table = rollout.table
+                flags, self.ledge_history[rollout.group] = ledge.repeated_catches(
+                    table.store, table.first_new, self.ledge_history[rollout.group]
+                )
+                table.ledge_cost = flags.float() * self.config.ledge_penalty
             batch = self.prepare(rollout)
         with self.memory.phase("optimization"):
             metrics = self.fit(batch)
+        if rollout.table.ledge_cost is not None:
+            cost = rollout.table.ledge_cost
+            metrics["ledge/events"] = float(torch.count_nonzero(cost))
+            metrics["ledge/gross_cost"] = float(cost.sum())
         # Keep student phase-memory measurements isolated from exploiter passes.
         memory_active = self.memory.active
         self.memory.active = False

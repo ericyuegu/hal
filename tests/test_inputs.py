@@ -184,6 +184,17 @@ def test_apply_inputs_rejects_nonfinite_analog_values(value: float) -> None:
     assert not sink.released
 
 
+def test_native_readback_keeps_in_radius_bytes_until_normalization() -> None:
+    from hal.sim.inputs import native_controller_readback
+
+    # The affected NumPy build reuses buffers only above a size threshold.
+    actions = np.zeros((32768, 2, ACTION_DIM), dtype=np.float32)
+    actions[:, :, :4] = [[0, -1, 1, 0], [0.5, 0.125, -0.5, -0.125]]
+    expected = actions.copy()
+    expected[:, 1, [1, 3]] = 0
+    assert np.array_equal(native_controller_readback(actions), expected)
+
+
 def test_native_readback_matches_scalar_at_every_stick_byte() -> None:
     from hal.controller import action_vec_to_controller
     from hal.controller import controller_to_action_vec
@@ -201,7 +212,8 @@ def test_native_readback_matches_scalar_at_every_stick_byte() -> None:
             for row in actions
         ]
     )
-    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == expected.dtype == np.float32
+    assert np.array_equal(actual.view(np.uint32), expected.view(np.uint32))
     # Include float32 values adjacent to half-byte rounding boundaries.
     edges = ((np.arange(-80, 80) + 0.5) / 80).astype(np.float32)
     values = np.concatenate((edges, np.nextafter(edges, np.float32(1)), np.nextafter(edges, np.float32(-1))))
@@ -214,4 +226,5 @@ def test_native_readback_matches_scalar_at_every_stick_byte() -> None:
             for row in actions.reshape(-1, ACTION_DIM)
         ]
     ).reshape(actions.shape)
-    np.testing.assert_array_equal(actual, expected)
+    assert actual.dtype == expected.dtype == np.float32
+    assert np.array_equal(actual.view(np.uint32), expected.view(np.uint32))

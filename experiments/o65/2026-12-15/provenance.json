@@ -1,0 +1,235 @@
+{
+  "format": "o65.sync15.evidence.v1",
+  "volume": "hal-o65-profile",
+  "checkpoints": {
+    "control_u1536": {
+      "run": "sync15-all4096",
+      "index_sha256": "e763043b4ce08fd43ba423872ad9487f66b40f34e35ae2eaa662a65d6ebdbab5",
+      "actor_sha256": "8815faedadba099d0cf4045b583b4561e8fd1b34834f6615623e4fe7a52aed5b",
+      "policy_sha256": "a84a0bb6d6de71c7a7245b228d5a3a651979105939b1fccfbf24df56b10c43f7"
+    },
+    "control_u3072": {
+      "run": "sync15-retry4096",
+      "index_sha256": "967a4233d3c8b5ddddff8ead4730464be3643ecbe085a7458819b9c11fd32633",
+      "actor_sha256": "be53b8d9da60d682900ba6c8b55308fcfde340c4ad75a7ee338d55acc42c6877",
+      "policy_sha256": "f14e1ceb51f3d46d59f3b41f53c31421e1a670835b728f96f37acc6b335714a9"
+    },
+    "control_u3328": {
+      "run": "sync15-retry4096",
+      "index_sha256": "ef0f41c2a28f0dc46a582b717410d0578e4692950b19aefc5852b28a1fe9af78",
+      "actor_sha256": "bd4394216c5bb8588016edd5fcd38e78256d01e1167edc331a3008127d1cd111",
+      "policy_sha256": "26ab9e710c52a21e43062f999da32606879e5dba54ebdcb72ce1d08004bf8abd"
+    },
+    "penalty_u3328": {
+      "run": "sync15-ledge3584",
+      "index_sha256": "4dbc687a8a9080dad5822404b236abb071eaa062f6780f9833878218ef0b5426",
+      "actor_sha256": "3012526812e2682e6134022bf7724a9c98840f1261a786479777a93861b676e8",
+      "policy_sha256": "7fee54e76afd81b3f4fb32c1f27e376cbad910c48c5fcef90ccff091467af42c"
+    },
+    "control_u3584": {
+      "run": "sync15-resume8192-1",
+      "index_sha256": "e154d8a7e934a601ac0158d50da6a5f425f82089fabc3795b45ed9976bac151c",
+      "actor_sha256": "d77e0df3c7c451ae6ca19316d895b1716a905d4bc7bf618ab0750d28dd9d59d7",
+      "policy_sha256": "8f91cc84dacf8489a16dd04bcaaa7b8d2f8ec996ce0ad524f3aad38277f3abf0"
+    },
+    "penalty_u3584": {
+      "run": "sync15-ledge3584",
+      "index_sha256": "5e38a78f1164602163f1820a49db88bab77d94073c7c6592c6533fb72a866f77",
+      "actor_sha256": "6dd71e3aab3266bdccd1a32397a1ac9b164b2e997197432f0783c9514e765e09",
+      "policy_sha256": "926413a6480c233d410272e1c4436161ebb99cba617913f72f2da142cffba712"
+    },
+    "control_u3712": {
+      "run": "sync15-resume8192-1",
+      "index_sha256": "a62f865154ff1f642ac668369bcae2a0bbd2e165c5e2344e6a1c837c78ed89c3",
+      "actor_sha256": "dcfd19539ac6136dcc6eab016d7a4d1da71f712b08c98e31a7dda3c719c1068c",
+      "policy_sha256": "1eb8c3a5504edde3d259152794648694252f4892c2fafe9516c5124907a22707"
+    }
+  },
+  "training": {
+    "control_git": "f3419adcd8e31adfc4c1c50c6c8799acd2229590",
+    "penalty_git": "39188aba519e061ae7b190204b8b2aef20e13db0",
+    "penalty_patch_sha256": "3da543f75a6cacc8debad766e32af73b10abe7ba014dd2edb96b9b40e426bd8b",
+    "penalty_lineage": "e75955025a554cb6bc298ad0f85c9d9d",
+    "penalty_rank_manifest_sha256": [
+      "f049f0de28d760657b6a017e2049770585ce338dfed7deeef570fa5c5475fd12",
+      "33f8c675096732eb571b3ff26195a024868525a725fbf872f851295999d43386"
+    ],
+    "penalty_configuration_sha256": [
+      "97c24627d3ef47b502b9044fc41ee00d656c37ca7cb0d0d5cf881cb06e6063b8",
+      "2bd11ffd41bec416af7a1bf5fe94630aa3c272ce6cff4f56dbad751c4c0710a6"
+    ],
+    "penalty_command": "/opt/venv/bin/python -m torch.distributed.run --standalone --nproc-per-node=2 /opt/o65-hal/experiments/065_selfplay_ppo.py train --checkpoint /opt/bc.pt --sampler /opt/ranked.json --data-dir /opt/o65-hal/delivery/inputs/msl/data --output /opt/sync/train --cpus 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 --groups 4 --matches-per-shard 64 --updates 3584 --training.windows-per-step 512 --training.actor-microbatches 8 --training.seed 165 --training.critic-warmup-updates 32 --training.advantage-scale batch --training.head-start-frames 1200 --training.checkpoint-interval 32 --training.lane-layout self_play_heavy --training.league-selection latest --training.snapshot-interval 256 --training.opponent-weight-power 0 --training.gamma 0.9996149923674896 --training.damage-reward 0.1 --training.critic residual_scalar --training.critic-hidden-dim 128 --training.critic-depth 0 --training.value-loss-coefficient 0 --percentile-alpha 5 --percentile-beta 1.3 --trace-matches 0 --fixed-delay 18 --training.actor-lr 3e-5 --fixed-percentile 0.5 --fixed-lambda 0.1 --training.actor-only-kl --profile-update 48 --grouped-opponents --training.ledge-penalty 0.6 --ledge-parent-sha f3419adcd8e31adfc4c1c50c6c8799acd2229590 --resume /o65-results/sync15-retry4096/update-00003072.json",
+    "penalty_train_per_rank": {
+      "actor_lr": 3e-05,
+      "actor_microbatches": 4,
+      "actor_only_kl": true,
+      "actor_optimizer": "muon",
+      "advantage_scale": "batch",
+      "checkpoint_interval": 32,
+      "clip_epsilon": 0.2,
+      "critic": "residual_scalar",
+      "critic_depth": 0,
+      "critic_epochs": 4,
+      "critic_hidden_dim": 128,
+      "critic_lr": 0.0003,
+      "critic_warmup_updates": 32,
+      "damage_reward": 0.1,
+      "decisions_per_window": 16,
+      "deterministic": false,
+      "exploiter_actor_lr": 1e-05,
+      "exploiter_bank_share": 0.55,
+      "exploiter_critic_warmup": 8,
+      "exploiter_max_updates": 192,
+      "exploiter_min_updates": 16,
+      "exploiter_retire_share": 0.7,
+      "exploiter_stagger": 64,
+      "exploiter_warmup_steps": 8,
+      "gamma": 0.9996149923674896,
+      "gradient_clip": 1.0,
+      "head_start_frames": 1200,
+      "lambda_spread_multiplier": 3.0,
+      "lane_layout": "self_play_heavy",
+      "league_selection": "latest",
+      "ledge_penalty": 0.6,
+      "max_league_size": 32,
+      "opponent_weight_power": 0.0,
+      "pfsp_power": 2.0,
+      "pfsp_uniform": 0.2,
+      "seed": 165,
+      "snapshot_interval": 256,
+      "stock_share_ema_alpha": 0.2,
+      "value_loss_coefficient": 0.0,
+      "warmup_steps": 32,
+      "windows_per_step": 256
+    },
+    "environment": {
+      "cuda": "13.0",
+      "device": "NVIDIA B200",
+      "numpy": "2.1.3",
+      "python": "3.14.3",
+      "tf32_cudnn": "True",
+      "tf32_matmul": "False",
+      "torch": "2.11.0+cu130",
+      "world_size": "2"
+    },
+    "bc_reference_sha256": "d840294a60357f1487dadb444673ededd2d58638be5e6a900d3416164d0785b6",
+    "ranked_sampler_sha256": "2d2cc0aab31ebdc854d26a09e915e86c912049c594d4ccff7982ac7b13f5684d",
+    "training_data_manifest_sha256": "40a6a04f7eba195c4624e919e5553fd07fdd18a47987710043dead4b2979ecd3",
+    "simulator_manifest_sha256": "4c2b074e872a7ad55176b63a3971fd6a3bbf09dd1988240d1dbdaf61a63616cb",
+    "simulator_sha256": "8fde568fb65ff4d0919bd71048808421c6b1a6c174d0d87cb83975696e3f75a8",
+    "adapter_sha256": "a17f5fb2fc771649576d27d7d3880718d477ff9df57608b87cefdddde71d0a71",
+    "control_restart_u3360_index_sha256": "6ab6d42ec63b1bb9fe8cd8209c8e32607c4d1dccb1753d542dfcccb3cfb83876",
+    "updates_3073_to_3584": {
+      "control": {
+        "frames": 133500902,
+        "resets": 11794,
+        "timeouts": 272
+      },
+      "penalty": {
+        "frames": 133450677,
+        "resets": 12531,
+        "timeouts": 179,
+        "events": 164481
+      }
+    }
+  },
+  "msl": {
+    "sha": "f3419adcd8e31adfc4c1c50c6c8799acd2229590",
+    "torch": "2.11.0+cu130",
+    "cuda": "13.0",
+    "device": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "conditions": [
+      {
+        "lambda_value": 0.1,
+        "delay": 18,
+        "replan": 4,
+        "player_id": 0,
+        "percentile": 0.5,
+        "percentile_process": null
+      },
+      {
+        "lambda_value": 0.1,
+        "delay": 18,
+        "replan": 4,
+        "player_id": 0,
+        "percentile": 0.5,
+        "percentile_process": null
+      }
+    ]
+  },
+  "dolphin": {
+    "hal_git": "eaa5d15a1cf7e77d4c228b104c3c4ef37358c1d6",
+    "slippi_ai_git": "977b7a67d52d77f6183641ce7d86b462f29e18f2",
+    "gm_sha256": "194d95f774c8e902fcb7ba4249d1a54207d884cdee0b1a27e25a1fd803120870",
+    "o59_bundle": {
+      "checkpoint_sha256": "0ff1daf80caa36a94a713c4ccba9223db8d7ba7c1379b5865bbc40b8a8c2f3ec",
+      "profile": [
+        2,
+        2,
+        4,
+        4,
+        8
+      ],
+      "identity": "IBDW#0",
+      "target": 120,
+      "temperature": 1.0
+    },
+    "o59_checkpoint_sha256": "52b5233ed506f59f514f7e90a6a6111206152db7413f451dc35be5c30d1e671b",
+    "packages": {
+      "torch": "2.11.0",
+      "numpy": "2.1.3",
+      "melee": "0.47.0+hal.realtime.1",
+      "peppi-py": "0.9.0"
+    },
+    "iso_sha256": "b7de482eb955c8a96b6746dfa043b69ae7bf6c7c2a09ac382b9da126faa7055c",
+    "apprun_sha256": "c32fabc059e1f05ae60ad69a8eacf356532f24d72676fb1d8a24e884218af378",
+    "ranked_schedule_sha256": "92c08173414591ed9e74a0af50efe47fc99fe6cb6f670ec974349d2606f60ec4",
+    "ranked_time_totals": {
+      "gm": {
+        "R4": {
+          "frames": 1095809,
+          "wall_seconds": 3637.183548849,
+          "policy": 1895.8533543450035
+        },
+        "R1": {
+          "frames": 1049560,
+          "wall_seconds": 4682.924828649,
+          "policy": 3255.1918027070046
+        }
+      },
+      "o59": {
+        "R4": {
+          "frames": 794776,
+          "wall_seconds": 2121.595116994,
+          "policy": 1076.1306048540093
+        },
+        "R1": {
+          "frames": 779330,
+          "wall_seconds": 2821.964426764,
+          "policy": 1757.5062387689995
+        }
+      }
+    }
+  },
+  "source_sha256": {
+    "eval/marth_play.py": "7106b4e7f95ffa92d0d8513946f9a0ad4345ea38efd5605f49faed60339fa890",
+    "eval/cross_play.py": "8b517f154da05498779d879bd7c152e963db66f6b6416540771bd9187ce7483b",
+    "eval/edge_time.py": "16f6f08c37604ec150240d91e329e431771f66c048c85b1575bdc7fbc3c2b4c1",
+    "ledge/score_panel.py": "d9d6b2a842243705e88bf746bf8943677af3768f9a37e94a5d4b64af8bec4db7",
+    "ledge/compare.py": "f93121856133b248dd21403b099878c4b00408aee32c99dc6b1de63d4083f42b",
+    "ledge/score_dolphin.py": "ea806306a009bfc4ce2acdc96889b70d1f8a54299794918c64326c7cd308d0d5",
+    "ledge/parent_score.py": "1418d6bf1b09b7bf22799ec6c8c41117e87ff9298dc609163309620fd18d0618",
+    "ledge/endpoint.py": "f2973d65e8fbbfc337237fa3b6a88585ce60bb1634eb8adb1a047df155552605",
+    "ledge/penalty/u3584/fox/sources/phillip.py": "2617da26561ab3d0b32299eacb97a96a7ca54ab66857b940aa79fe43d560f94e",
+    "ledge/penalty/u3584/others/sources/roster.py": "7079cb83f1d9b02dce74899276d75351d200569d036331ef88a882fa97b7ab95",
+    "ledge/baseline/roster.py": "8313132e7c93ebbe05997b0094e60ff21c7833837610c1060569be4332638efe",
+    "bench/hal.tgz": "e06c6666baf6dd28577cd555feee787d2efd19c828bfa37cdfe4bb03b5076372",
+    "bench/slippi-source.tar.gz": "fac721591a70355cc0f4bb42b0ca1f4157b79a10d5dca9d5e5d117054016ce74",
+    "bench/cadence.py": "a3441efe54274f8ec549f4e25946aa6ad7f2524be86f0d1387c6a010c69ac486",
+    "bench/roster_plan.py": "c0888e74634897a0f36175369d8d5eb8f0568ae20630a913debd869f6e4f1e30",
+    "bench/ranked_duel.py": "4bb8eea53d878a32b66f48b79aed21a6c0784533cf8647ef9d4da0caad005b62",
+    "bench/production.py": "b1d9bfe88c894ab2c07831d6188f59b0d24bcbaf3a6ba9bb30513206a6ac725e",
+    "bench/audit_games.py": "0d3c05a45b702534e466189c17e05f2ba4dbdabde70eac9bb4e78c769558ae65",
+    "bench/r1/compare.py": "7b7bfcf93b0f4dff0360d599baf4f3650fe86201226aacd383254d5ade1e1002"
+  }
+}

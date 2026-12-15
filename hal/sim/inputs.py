@@ -155,7 +155,11 @@ def native_controller_readback(actions: NDArray[np.float32]) -> NDArray[np.float
     # Python round uses double precision and ties to even at the wire boundary.
     sticks = np.rint(((sticks + 1) / 2 - 0.5) * 160)
     radius = np.hypot(sticks[..., 0], sticks[..., 1])
-    sticks = np.where((radius > 80)[..., None], np.trunc(sticks * 80 / np.maximum(radius, 80)[..., None]), sticks)
+    # NumPy 2.1.3 on CPython 3.14.11 can reuse the left operand of sticks * 80.
+    # Keep the original bytes for in-radius inputs until the readback grid test
+    # passes with the operator on every supported interpreter.
+    scaled = np.multiply(sticks, 80.0)
+    sticks = np.where((radius > 80)[..., None], np.trunc(scaled / np.maximum(radius, 80)[..., None]), sticks)
     result[..., :4] = np.where(np.abs(sticks) < 23, 0, sticks / 80).reshape(*actions.shape[:-1], 4)
     result[..., 6:] = actions[..., 6:] > 0.5
     return result

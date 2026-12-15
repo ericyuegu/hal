@@ -310,6 +310,7 @@ def trainer(
     delay: int = 0,
     warmup: int = 0,
     development: bool = False,
+    ledge_penalty: float = 0.0,
     trainer_class: type[Any] = exp.Trainer,
 ) -> Any:
     torch.manual_seed(19)
@@ -327,6 +328,7 @@ def trainer(
     engine = exp.RolloutEngine(shards, policy, sampling, {0: policy.frozen_copy()})
     engine.initialize()
     config = exp.TrainConfig(
+        ledge_penalty=ledge_penalty,
         actor_optimizer="adam",
         actor_lr=0.03,
         critic_lr=0.01,
@@ -1535,3 +1537,34 @@ def test_grouped_rollout_matches_logical_actions_across_resets() -> None:
         return {match: table.store.actions[:, lane] for lane, match in enumerate(order)}
 
     torch.testing.assert_close(play(True), play(False), atol=0, rtol=0)
+
+
+def test_ledge_branch_and_exact_continuation(tmp_path: Path) -> None:
+    original = trainer()
+    original.run_update()
+    manifest = exp.save_checkpoint(original, tmp_path / "parent", PROVENANCE)
+    child = dict(PROVENANCE, git_sha="b" * 40)
+    treatment = trainer(ledge_penalty=0.6)
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        exp.restore_checkpoint(treatment, manifest, child)
+    with pytest.raises(ValueError, match="environment or checkpoint"):
+        exp.restore_checkpoint(treatment, manifest, child, ledge_parent_sha="c" * 40)
+    with pytest.raises(ValueError, match="configuration mismatch"):
+        exp.restore_checkpoint(
+            trainer(delay=1, ledge_penalty=0.6), manifest, child, ledge_parent_sha=PROVENANCE["git_sha"]
+        )
+    exp.restore_checkpoint(treatment, manifest, child, ledge_parent_sha=PROVENANCE["git_sha"])
+    assert treatment.partial_episodes == set(original.episode_metrics)
+    expected, _ = original.run_update()
+    actual, metrics = treatment.run_update()
+    assert metrics["ledge/events"] == 0
+    assert_batch_equal(expected, actual)
+    for key, value in original.policy.model.state_dict().items():
+        torch.testing.assert_close(value, treatment.policy.model.state_dict()[key], atol=0, rtol=0)
+    treatment.ledge_history[0][-10, 0, 1] = True
+    saved = exp.save_checkpoint(treatment, tmp_path / "child", child)
+    exp.verify_checkpoint_resume(treatment, tmp_path / "verification", child)
+    restored = trainer(ledge_penalty=0.6)
+    exp.restore_checkpoint(restored, saved, child)
+    assert restored.ledge_history[0][-10, 0, 1]
+    assert_batch_equal(treatment.run_update()[0], restored.run_update()[0])
