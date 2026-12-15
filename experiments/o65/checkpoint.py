@@ -80,6 +80,9 @@ def _configuration_identity(trainer: Trainer) -> dict[str, object]:
     schema = [(name, tuple(value.shape), str(value.dtype)) for name, value in model.state_dict().items()]
     training = dataclasses.asdict(trainer.config)
     del training["deterministic"]
+    # Original O65 checkpoints charged KL in the return.
+    if not training["actor_only_kl"]:
+        del training["actor_only_kl"]
     identity: dict[str, object] = {
         "train": training,
         "sampler": dataclasses.asdict(engine.sampler.config),

@@ -416,6 +416,7 @@ def run_training(
                 "120 per stock and 50 more on the deciding stock; "
                 f"damage weight {trainer.config.damage_reward:g} times (percent dealt minus percent taken)"
             ),
+            "kl_in_return": not trainer.config.actor_only_kl,
             "gamma_per_frame": trainer.config.gamma,
             "gae_lambda_per_frame": GAE_LAMBDA,
             "critic": critic_metadata(trainer),
@@ -496,6 +497,7 @@ class NativeCli:
     publication: self_play_publication.Args | None = None
     fixed_percentile: float | None = None
     fixed_lambda: float | None = None
+    profile_update: int | None = None
     fixed_delay: int | None = None
     matchup: tuple[int, int] | None = None
     percentile_alpha: float = 15.0
@@ -507,6 +509,10 @@ class NativeCli:
         validate_decoder_precision(self.decoder_precision)
         if type(self.trace_matches) is not int or self.trace_matches < 0:
             raise ValueError("trace matches must be a nonnegative integer")
+        if self.profile_update is not None and (
+            not 1 <= self.profile_update <= self.updates or torch.device(self.device).type != "cuda"
+        ):
+            raise ValueError("profiling requires a CUDA training update")
         if self.trace_matches and self.verify_only:
             raise ValueError("match tracing requires a training run")
         if self.publication is not None:
@@ -645,6 +651,7 @@ def train_native(config: NativeCli) -> None:
         else:
             restore_checkpoint(trainer, config.resume, provenance)
             trainer.capture_startup()
+        engine.profile_update = config.profile_update
         if config.verify_only:
             verify_checkpoint_resume(trainer, config.output, provenance)
             return

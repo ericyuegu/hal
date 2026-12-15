@@ -506,6 +506,8 @@ class RolloutEngine:
         self.buffer_device_lanes: dict[int, Tensor] = {}
         self.staging: dict[int, BufferStaging] = {}
         self.transfer_timings: list[BufferTiming] = []
+        self.profile_update: int | None = None
+        self.sample_timings: list[tuple[str, torch.cuda.Event, torch.cuda.Event]] = []
         buffers: list[tuple[RolloutBuffer, ...]] = []
         streams: dict[int, torch.cuda.Stream | None] = {}
         for shards in groups:
@@ -918,7 +920,18 @@ class RolloutEngine:
             owner = -1 if anchor is None else anchor
             enabled = self.owners[self.cursor][self.group_slots[self.cursor][key]] == owner
             rows = TickInputs(table, selected, enabled)
+            if self.profile_update is None or self.profile_update != self.completed_update + 2 or self.staggering:
+                policy.sample_tick(rows, self.sampler.rng, layout, ring, clock=clock)
+                continue
+            # Streams overlap. Durations include GPU contention and must not be summed as wall time.
+            start = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            start.record()
             policy.sample_tick(rows, self.sampler.rng, layout, ring, clock=clock)
+            end.record()
+            role = "student" if anchor is None else "anchor"
+            tick = "prefill" if clock % 128 == 0 else "full" if clock % 4 == 0 else "half"
+            self.sample_timings.append((f"buffer{buffer.index}_{role}_{tick}", start, end))
 
     def _tick_ready(self, buffer: RolloutBuffer, clock: int) -> bool:
         ring = self.rings[self.cursor]
@@ -1239,6 +1252,7 @@ class RolloutEngine:
             self.match_tracer.update = update
         shards = self.groups[group_id]
         self.transfer_timings.clear()
+        self.sample_timings.clear()
         for shard in shards:
             if isinstance(shard, NativeSimulatorShard):
                 shard.timings.clear()

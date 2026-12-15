@@ -118,6 +118,7 @@ class TrainConfig:
     value_loss_coefficient: float = 0.1
     warmup_steps: int = 32
     critic_warmup_updates: int = 32
+    actor_only_kl: bool = False
     head_start_frames: int = 0
     lambda_spread_multiplier: float = 3.0
     # "warmup" divides PPO and direct KL by the pooled advantage spread measured
@@ -139,6 +140,8 @@ class TrainConfig:
     deterministic: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.actor_only_kl) is not bool:
+            raise ValueError("actor_only_kl must be boolean")
         _check_discount("gamma", self.gamma)
         if self.lane_layout not in ("anchor_heavy", "self_play_heavy", "reference_only"):
             raise ValueError("unsupported lane layout")
@@ -1236,7 +1239,7 @@ class Trainer:
                 if result.timeout:
                     continue
                 values.append(value)
-                returns.append(discounted_return - discounted_cost)
+                returns.append(discounted_return if self.config.actor_only_kl else discounted_return - discounted_cost)
                 task_returns.append(discounted_return)
                 if result.stocks is not None:
                     bins[percentile_bin(player.percentile)].append(
@@ -1331,7 +1334,8 @@ class Trainer:
             else factor_kl(old, reference, decisions.executed_factors_JF)
         )
         frame_rewards = training_frame_rewards(table, ids, self.config.damage_reward)
-        rewards = regularized_reward(decisions, frame_rewards, kl, gamma=self.config.gamma)
+        return_kl = torch.zeros_like(kl) if self.config.actor_only_kl else kl
+        rewards = regularized_reward(decisions, frame_rewards, return_kl, gamma=self.config.gamma)
         values = table.values[ids]
         following = table.following[ids]
         terminal = table.terminal[ids]
@@ -1907,6 +1911,17 @@ class Trainer:
             metrics[f"systems/native_shard{index}_fps"] = (shard.stepped_frames - previous[2]) / elapsed
             metrics[f"systems/native_shard{index}_reset_seconds"] = shard.reset_seconds - previous[1]
             metrics[f"systems/native_shard{index}_h2d_bytes"] = float(shard.copied_bytes - previous[3])
+        if self.engine.sample_timings:
+            torch.cuda.synchronize(self.policy.device)
+            for label, start, end in self.engine.sample_timings:
+                key = f"profile/{label}_stream_seconds"
+                metrics[key] = metrics.get(key, 0.0) + start.elapsed_time(end) / 1000
+            for field in ("input_event_wait", "worker_wait", "output_reuse_wait"):
+                metrics[f"profile/{field}_seconds"] = sum(getattr(t, field) for t in self.engine.transfer_timings)
+            for field in ("simulator", "packing", "input_wait", "other"):
+                metrics[f"profile/{field}_mean_shard_seconds"] = sum(
+                    getattr(t, field) for shard in native_shards for t in shard.timings
+                ) / len(native_shards)
         self.update += 1
         metrics.update(self.finish_exploiters())
         metrics.update(

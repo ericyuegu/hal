@@ -647,8 +647,15 @@ def test_lambda_calibration_uses_every_timing_and_preserves_actor() -> None:
     executed = following.decisions.executed_factors_JF
     expected_kl = torch.where(executed, kl, 0).sum() / following.decisions.replan_J.sum()
     assert following.metrics["policy/kl_per_frame"] == pytest.approx(float(expected_kl))
+    run.config = dataclasses.replace(run.config, actor_only_kl=True)
+    direct = run.prepare(rollout)
+    assert direct.reference is not None
+    torch.testing.assert_close(direct.kl, following.kl)
+    run.config = dataclasses.replace(run.config, actor_only_kl=False)
     run.warming = True
     unregularized = run.prepare(rollout)
+    torch.testing.assert_close(direct.advantages, unregularized.advantages)
+    torch.testing.assert_close(direct.targets, unregularized.targets)
     run.warming = False
     table = rollout.table
     size = table.ticks * table.players
