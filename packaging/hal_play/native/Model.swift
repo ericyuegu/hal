@@ -336,7 +336,7 @@ final class MatchController: ObservableObject {
                 if status == "Watching bots" || status == "Match in progress" { return }
                 let replays = (try? FileManager.default.contentsOfDirectory(atPath: output.appendingPathComponent("replays").path)) ?? []
                 if replays.contains(where: { $0.hasSuffix(".slp") }) { updateStatus(settings.mode == "watch" ? "Watching bots" : "Match in progress") }
-                else if dolphinPID() != nil { updateStatus(settings.mode == "play" ? "Choose your character in Dolphin" : "Starting Dolphin...") }
+                else if dolphinPID() != nil { updateStatus(settings.mode == "play" ? "Choose your character, then press Start" : "Starting Dolphin...") }
             }
             return
         }

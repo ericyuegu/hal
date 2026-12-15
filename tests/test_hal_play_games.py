@@ -8,6 +8,7 @@ import melee
 import pytest
 
 import hal.play.games as games
+import hal.play.runner as play_runner
 from hal.controller import NEUTRAL_CONTROLLER_ACTION
 from hal.play.runner import match_setup
 from hal.play.settings import Settings
@@ -219,3 +220,42 @@ def test_stopping_during_a_frame_records_completed_frames(tmp_path: Path, monkey
     )
     assert result.frames == 1
     assert json.loads((tmp_path / "metrics.json").read_text())["frames"] == 1
+
+
+@pytest.mark.parametrize("mode", ["play", "cpu", "watch"])
+def test_practice_waits_for_start_then_selects_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setattr(play_runner, "resolve_slippi", lambda path: path)
+    monkeypatch.setattr(play_runner, "local_dolphin_version", lambda _: None)
+    settings = Settings(mode=mode, iso=str(tmp_path), character="FALCO")
+    session = play_runner.create_session(settings, tmp_path, lambda: False, lambda _: None)
+    assert session.wait_for_player_start == (mode == "play")
+    if mode != "play":
+        return
+    session._matchup, _ = match_setup(settings)
+    helper = Mock(stage_selected=False)
+    session._menu_helpers = {2: helper}
+    controller = Mock(port=2)
+    controller.prev.button = {melee.Button.BUTTON_B: False}
+    session._controllers = {2: controller}
+    state = melee.GameState()
+    state.players = {port: melee.PlayerState() for port in (1, 2)}
+    state.ready_to_start = 0
+    state.players[2].character = melee.Character.FALCO
+    state.players[2].coin_down = True
+    for _ in range(2):
+        state.menu_state = melee.Menu.CHARACTER_SELECT
+        session._menu_helpers[2] = melee.MenuHelper()
+        for frame in range(4):
+            state.frame = frame
+            session._drive_menus(state)
+        controller.press_button.assert_not_called()
+        session._menu_helpers[2] = helper
+        session._drive_menus(state)
+        selection = helper.menu_helper_simple.call_args.kwargs
+        assert selection["character_selected"] == melee.Character.FALCO
+        assert selection["autostart"] is False
+        state.menu_state = melee.Menu.STAGE_SELECT
+        session._drive_menus(state)
+        assert helper.menu_helper_simple.call_args.kwargs["autostart"] is True

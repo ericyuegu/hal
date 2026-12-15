@@ -568,6 +568,7 @@ class Session:
         slippi_port: int = 51441,
         step_timeout_seconds: float = 5.0,
         start_timeout_seconds: float = 120.0,
+        wait_for_player_start: bool = False,
         setup_gecko_codes: bool = True,
         frozen_stadium: bool = True,
         tmp_home_directory: bool = True,
@@ -599,6 +600,7 @@ class Session:
         # degenerate match or a menu-nav edge case would otherwise spin at 100%
         # CPU forever. This caps the whole navigation and raises instead.
         self.start_timeout_seconds = start_timeout_seconds
+        self.wait_for_player_start = wait_for_player_start
         # Block console.step until the controller pipe has been read.
         # Required for closed-loop control where the input punched for frame N
         # must land before frame N+1 is advanced; without it, model inputs can
@@ -866,6 +868,8 @@ class Session:
             if gamestate.menu_state in LIVE_MENU_STATES:
                 self._validate_live_characters(gamestate)
                 return self._canonical(gamestate)
+            if self.wait_for_player_start and gamestate.menu_state == melee.Menu.CHARACTER_SELECT:
+                deadline = time.monotonic() + self.start_timeout_seconds
             if gamestate.menu_state == melee.Menu.STAGE_SELECT and self._matchup is not None:
                 autostart_port = self._autostart_port()
                 cur = getattr(gamestate.players.get(autostart_port), "cursor", None)
@@ -1005,7 +1009,10 @@ class Session:
                 stage_selected=self._matchup.stage,
                 cpu_level=player.cpu_level,
                 costume=player.costume,
-                autostart=player.port == autostart_port and cpu_ready and partners_ready,
+                autostart=player.port == autostart_port
+                and cpu_ready
+                and partners_ready
+                and not (in_css and self.wait_for_player_start),
                 frozen_stadium=self.frozen_stadium,
             )
         if in_sss:

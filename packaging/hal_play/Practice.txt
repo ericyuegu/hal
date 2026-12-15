@@ -10,10 +10,12 @@ macOS 14 or later, Rosetta, a GameCube adapter and your own NTSC Melee 1.02 disc
 3. Under Game files, choose Slippi Local.app if needed. You can also use the official
    Slippi Dolphin 3.6.4 Mac app. Choose your Melee ISO, CISO or GCM. HAL saves both paths.
 4. Connect your controller to adapter port 1. Pick a bot character and stage.
-   Click Start practice, then choose your own character in Dolphin.
-5. Leave Auto rematch on for continuous play. Change the bot or stage in HAL during
-   a game to use that selection next time. Turn Auto rematch off to pause between
-   games and click Play again when ready. End session closes Dolphin.
+   Click Start practice. In Dolphin, choose your character, wait for the bot to
+   select its fighter, then press Start on your controller. HAL selects the stage.
+5. After each game, HAL returns to character select. Press Start when ready.
+   To change the bot or stage, set up the next game in HAL during play or turn
+   off Return to character select and click Character select between games.
+   End session closes Dolphin.
 
 The sliders button opens settings. Practice runs at normal game speed.
 For a speed test without a controller, choose CPU match and enable Uncapped speed.

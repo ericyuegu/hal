@@ -217,7 +217,7 @@ struct PlayWindow: View {
                     HStack {
                         Label("Port 1", systemImage: "gamecontroller").foregroundColor(muted)
                         Spacer()
-                        Toggle("Auto rematch", isOn: $controller.autoRematch).toggleStyle(.switch).controlSize(.small)
+                        Toggle("Return to character select", isOn: $controller.autoRematch).toggleStyle(.switch).controlSize(.small)
                     }.font(.system(size: 12))
                 } else {
                     SelectRow(label: watching ? "Player 1" : "Level 9 CPU", value: $controller.settings.player1_character, choices: controller.catalog.characters.filter { watching || $0.id != "SHEIK" })
@@ -236,7 +236,7 @@ struct PlayWindow: View {
                         Button("End session") { controller.stop() }.buttonStyle(ActionStyle()).disabled(controller.stopping)
                     }
                     Button { controller.start() } label: {
-                        Label(controller.waiting ? "Play again" : practice ? "Start practice" : "Start match", systemImage: "play.fill")
+                        Label(controller.waiting ? (practice ? "Character select" : "Play again") : practice ? "Start practice" : "Start match", systemImage: "play.fill")
                             .frame(maxWidth: .infinity)
                     }.buttonStyle(ActionStyle(prominent: true)).disabled(!controller.ready || controller.stopping).keyboardShortcut(.return, modifiers: .command)
                 }

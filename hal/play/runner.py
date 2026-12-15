@@ -96,6 +96,7 @@ def create_session(
         polling_mode=True,
         step_timeout_seconds=600,
         start_timeout_seconds=600,
+        wait_for_player_start=settings.mode == "play",
         emulation_speed=0.0 if settings.uncapped else 1.0,
         disable_audio=settings.uncapped,
         dolphin_version=version,

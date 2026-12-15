@@ -1,8 +1,8 @@
 # HAL Play on Apple silicon
 
-Follow the [practice guide](../packaging/hal_play/Practice.txt) for setup. Keep the apps together so HAL can find Slippi Local on first launch. HAL saves the game paths and match settings under `~/Library/Application Support/HAL Play 120`. Each launch starts with Auto rematch enabled.
+Follow the [practice guide](../packaging/hal_play/Practice.txt) for setup. Keep the apps together so HAL can find Slippi Local on first launch. HAL saves the game paths and match settings under `~/Library/Application Support/HAL Play 120`. In Dolphin, choose your character and press Start on your controller for each game. HAL then selects the stage.
 
-Choose the bot and stage before practice. During a match, use the same menus to change the next game. When the game ends, HAL sends the new selections to the existing worker, which clears the action queue and starts fresh histories in the same Dolphin session. Turn off Auto rematch to wait between games. End session closes Dolphin.
+Choose the bot and stage before practice. During a match, use the same menus to change the next game. When the game ends, HAL sends the new selections to the existing worker, which clears the action queue and starts fresh histories in the same Dolphin session. Turn off Return to character select to wait between games. End session closes Dolphin.
 
 ## Settings
 
