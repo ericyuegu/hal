@@ -7,6 +7,7 @@ menu hang surfaces as a clean ``TimeoutError`` instead of spinning forever
 (``start_match`` callers already log-and-continue on that).
 """
 
+import configparser
 import multiprocessing
 import signal
 import time
@@ -128,6 +129,36 @@ def test_session_rejects_unsupported_graphics_backend() -> None:
         Session(iso_path="unused.iso", dolphin_path="unused", gfx_backend="Null")  # type: ignore[arg-type]
 
 
+def test_timing_tolerance_survives_libmelee_config_rewrite(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Console:
+        def __init__(self, **values: object) -> None:
+            pass
+
+        def _get_dolphin_config_path(self) -> str:
+            return str(tmp_path)
+
+    monkeypatch.setattr(session_module.melee, "Console", Console)
+    monkeypatch.setattr(session_module.atexit, "register", lambda _callback: None)
+    session = Session(iso_path="unused.iso", dolphin_path="unused", timing_variance_ms=100)
+    session._boot()
+    path = tmp_path / "Dolphin.ini"
+    rewritten = configparser.ConfigParser()
+    rewritten.read(path)
+    with path.open("w") as output:
+        rewritten.write(output)
+    session_module.fix_dolphin_ini_case(session._console)
+    effective = session_module._CaseSensitiveConfigParser(interpolation=None)
+    effective.read(path)
+    assert effective.get("Core", "TimingVariance") == "100"
+    assert not effective.has_option("Core", "timingvariance")
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5])
+def test_session_rejects_invalid_timing_tolerance(value: int) -> None:
+    with pytest.raises(ValueError, match="timing_variance_ms"):
+        Session(iso_path="unused.iso", dolphin_path="unused", timing_variance_ms=value)
+
+
 def test_stream_output_preserves_unrelated_dolphin_settings(tmp_path: Path) -> None:
     (tmp_path / "Dolphin.ini").write_text("[DSP]\nVolume = 75\n[Display]\nKeep = yes\n")
     (tmp_path / "GFX.ini").write_text("[Settings]\nMSAA = 4\n")
@@ -246,6 +277,7 @@ def test_step_reports_latency_only_after_controller_pipe_flush(monkeypatch: pyte
 
 
 def test_parent_bound_spawn_uses_exec_wrapper_without_preexec(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_module.sys, "platform", "linux")
     calls: list[tuple[list[str], tuple[object, ...], dict[str, object]]] = []
     sentinel = object()
 
@@ -269,6 +301,7 @@ def test_parent_bound_spawn_uses_exec_wrapper_without_preexec(monkeypatch: pytes
 
 
 def test_parent_bound_spawn_adds_dolphin_batch_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(session_module.sys, "platform", "linux")
     commands: list[list[str]] = []
 
     def popen(command: list[str], *_args: object, **_kwargs: object) -> object:
@@ -456,3 +489,68 @@ def test_slippstream_shutdown_rejects_untested_libmelee(monkeypatch: pytest.Monk
         with pytest.raises(RuntimeError, match="untested libmelee"):
             session_module._stop_slippstream(client)
     session_module._stop_slippstream(client)
+
+
+def test_session_can_launch_windowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    kwargs: dict[str, object] = {}
+
+    class Console:
+        def __init__(self, **values: object) -> None:
+            kwargs.update(values)
+
+    monkeypatch.setattr(session_module.melee, "Console", Console)
+    monkeypatch.setattr(session_module.atexit, "register", lambda _callback: None)
+    session = Session(iso_path="unused.iso", dolphin_path="unused", fullscreen=False)
+    session._boot()
+    assert kwargs["fullscreen"] is False
+
+
+@pytest.mark.parametrize("cancel_on_disconnect", [False, True])
+def test_receiver_disconnect_preserves_cancellation_reason(cancel_on_disconnect: bool) -> None:
+    from melee.slippstream import EnetDisconnected
+
+    canceled = Mock(return_value=False)
+
+    def disconnect(_polling: bool, _timeout: float) -> None:
+        canceled.return_value = cancel_on_disconnect
+        raise EnetDisconnected()
+
+    dispatch = session_module._CancellableDispatch(disconnect, canceled)
+    expected = session_module.SessionCanceled if cancel_on_disconnect else EnetDisconnected
+    with pytest.raises(expected):
+        dispatch(True, 1)
+
+
+def test_rematch_waits_for_other_bot_to_change_character() -> None:
+    session = _session(5)
+    session._matchup = Matchup(
+        melee.Stage.DREAMLAND, (PlayerSetup(1, melee.Character.FOX), PlayerSetup(2, melee.Character.FALCO))
+    )
+    session._controllers = {port: Mock(port=port) for port in (1, 2)}
+    session._menu_helpers = {port: Mock() for port in (1, 2)}
+    state = melee.GameState()
+    state.menu_state = melee.Menu.CHARACTER_SELECT
+    state.players = {port: melee.PlayerState() for port in (1, 2)}
+    for character, down, ready in (
+        (melee.Character.FOX, True, False),
+        (melee.Character.FALCO, False, False),
+        (melee.Character.FALCO, True, True),
+    ):
+        state.players[2].character = character
+        state.players[2].coin_down = down
+        session._drive_menus(state)
+        assert session._menu_helpers[1].menu_helper_simple.call_args.kwargs["autostart"] is ready
+
+
+def test_windows_dolphin_uses_job_instead_of_posix_process_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    process = Mock(pid=123)
+    process.poll.return_value = None
+    launch = Mock(return_value=process)
+    monkeypatch.setattr(session_module.sys, "platform", "win32")
+    monkeypatch.setattr(session_module, "_PARENT_BOUND_POPEN_ORIGINAL", launch)
+    monkeypatch.setattr(session_module, "_PARENT_BOUND_DOLPHIN_BATCH", True)
+    session_module._spawn_parent_bound(["Slippi Dolphin.exe", "-e", "game.iso"], env={"TEMP": "folder"})
+    launch.assert_called_once_with(["Slippi Dolphin.exe", "-b", "-e", "game.iso"], env={"TEMP": "folder"})
+    session_module.teardown_console(Mock(_process=process, controllers=[]), None)
+    process.terminate.assert_called_once_with()
+    process.kill.assert_called_once_with()

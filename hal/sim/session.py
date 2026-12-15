@@ -25,6 +25,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
 from typing import Self
@@ -32,14 +33,17 @@ from typing import TypedDict
 
 import melee
 from loguru import logger
+from melee.slippstream import EnetDisconnected
 from melee.slippstream import SlippstreamClient
 
-from hal.data.index import PlayerEntry
-from hal.data.index import ReplayIndexEntry
 from hal.data.slippi import slp_stage_to_libmelee
 from hal.data.slp_finalize import finalize_replay_dir
 from hal.sim.inputs import ControllerInputs
 from hal.sim.inputs import apply_inputs
+
+if TYPE_CHECKING:
+    from hal.data.index import PlayerEntry
+    from hal.data.index import ReplayIndexEntry
 
 DolphinGraphicsBackend = Literal["Vulkan", "OGL"]
 
@@ -137,7 +141,9 @@ def _spawn_parent_bound(command: object, *args: Any, **kwargs: Any) -> subproces
         raise ValueError("the parent-bound process command must not be empty")
     if _PARENT_BOUND_DOLPHIN_BATCH:
         dolphin.insert(1, "-b")
-    wrapped = [sys.executable, "-m", "hal.sim.pdeathsig_exec", *dolphin]
+    wrapped = [sys.executable, "-m", "hal.sim.pdeathsig_exec", *dolphin] if sys.platform == "linux" else dolphin
+    if sys.platform == "win32":
+        return _PARENT_BOUND_POPEN_ORIGINAL(wrapped, *args, **kwargs)
     if kwargs.get("start_new_session", True) is not True:
         raise ValueError("parent-bound Dolphin processes require a new session")
     kwargs["start_new_session"] = True
@@ -198,6 +204,7 @@ _DOLPHIN_INI_KEYS: dict[str, str] = {
         "SlippiReplayMonthlyFolders",
         "SlippiSaveReplays",
         "SlippiSpectatorLocalPort",
+        "TimingVariance",
     )
 }
 
@@ -218,7 +225,12 @@ class _CancellableDispatch:
         while True:
             if self.canceled():
                 raise SessionCanceled("local session canceled during frame read")
-            message = self.dispatch(True, min(0.005, max(0, deadline - time.monotonic())))
+            try:
+                message = self.dispatch(True, min(0.005, max(0, deadline - time.monotonic())))
+            except EnetDisconnected:
+                if self.canceled():
+                    raise SessionCanceled("local session canceled during receiver disconnect") from None
+                raise
             if message is not None or time.monotonic() >= deadline:
                 return message
 
@@ -305,6 +317,15 @@ class _CaseSensitiveConfigParser(configparser.ConfigParser):
         return optionstr
 
 
+def set_unlimited_game_speed(game: Path) -> None:
+    # Preserve libmelee's Gecko lines, which use repeated keys and literal percent signs.
+    lines = game.read_text().splitlines()
+    if any(line.strip().lower() == "[core]" for line in lines):
+        raise ValueError("unexpected Core section in the isolated Slippi profile")
+    with game.open("a") as output:
+        output.write("\n[Core]\nEmulationSpeed = 0.0\n")
+
+
 def set_dolphin_internal_resolution(console: melee.Console, scale: int = _NATIVE_EFB_SCALE) -> None:
     """Set Dolphin's EFB scale in the isolated profile."""
     if not isinstance(scale, int) or isinstance(scale, bool) or scale < 1:
@@ -371,6 +392,8 @@ def known_dolphin_version(version: melee.console.DolphinVersion | None) -> Itera
 
 
 def _signal_dolphin_group(process: subprocess.Popen[Any], signal_number: signal.Signals) -> bool:
+    if sys.platform == "win32":
+        return False
     pid = getattr(process, "pid", None)
     if not isinstance(pid, int) or pid <= 0:
         return False
@@ -392,7 +415,7 @@ def kill_dolphin(console: melee.Console | None) -> None:
     if process is None:
         return
     try:
-        group_signaled = _signal_dolphin_group(process, signal.SIGKILL)
+        group_signaled = sys.platform != "win32" and _signal_dolphin_group(process, signal.SIGKILL)
         if process.poll() is None:
             if not group_signaled:
                 process.kill()
@@ -552,6 +575,7 @@ class Session:
         slippi_port: int = 51441,
         step_timeout_seconds: float = 5.0,
         start_timeout_seconds: float = 120.0,
+        wait_for_player_start: bool = False,
         setup_gecko_codes: bool = True,
         frozen_stadium: bool = True,
         tmp_home_directory: bool = True,
@@ -570,6 +594,8 @@ class Session:
         canceled: Callable[[], bool] | None = None,
         on_dolphin_started: Callable[[int], None] | None = None,
         stream_output: bool = False,
+        fullscreen: bool = True,
+        timing_variance_ms: int | None = None,
     ) -> None:
         self.iso_path = str(iso_path)
         self.dolphin_path = str(dolphin_path)
@@ -581,6 +607,7 @@ class Session:
         # degenerate match or a menu-nav edge case would otherwise spin at 100%
         # CPU forever. This caps the whole navigation and raises instead.
         self.start_timeout_seconds = start_timeout_seconds
+        self.wait_for_player_start = wait_for_player_start
         # Block console.step until the controller pipe has been read.
         # Required for closed-loop control where the input punched for frame N
         # must land before frame N+1 is advanced; without it, model inputs can
@@ -645,6 +672,12 @@ class Session:
         self.canceled = canceled
         self.on_dolphin_started = on_dolphin_started
         self.stream_output = stream_output
+        if type(fullscreen) is not bool:
+            raise TypeError("Dolphin fullscreen flag must be a boolean")
+        self.fullscreen = fullscreen
+        if timing_variance_ms is not None and (type(timing_variance_ms) is not int or timing_variance_ms < 1):
+            raise ValueError("timing_variance_ms must be a positive integer")
+        self.timing_variance_ms = timing_variance_ms
         self._console: melee.Console | None = None
         self._controllers: dict[int, melee.Controller] = {}
         self._pending_flush_ports: set[int] = set()
@@ -684,6 +717,7 @@ class Session:
             # set, a finished match restarts directly into a new one on a random legal
             # stage, so the eval driver navigates the stage-select menu only once per boot.
             instant_match_restart=self.instant_match_restart,
+            fullscreen=self.fullscreen,
         )
         if self.gfx_backend is not None:
             console_options["gfx_backend"] = self.gfx_backend
@@ -694,6 +728,15 @@ class Session:
         # only honors the CamelCase ``SlippiReplayDir``, so without this fixup
         # ``replay_dir`` is silently ignored and .slps land in ~/Slippi.
         fix_dolphin_ini_case(self._console)
+        if self.timing_variance_ms is not None:
+            ini_path = Path(self._console._get_dolphin_config_path()) / "Dolphin.ini"
+            config = _CaseSensitiveConfigParser(interpolation=None)
+            config.read(ini_path)
+            if not config.has_section("Core"):
+                config.add_section("Core")
+            config.set("Core", "TimingVariance", str(self.timing_variance_ms))
+            with ini_path.open("w") as output:
+                config.write(output)
         if self.internal_resolution_scale is not None:
             set_dolphin_internal_resolution(self._console, self.internal_resolution_scale)
         if self.stream_output:
@@ -762,6 +805,10 @@ class Session:
             self._controllers[player.port] = controller
 
         fix_dolphin_ini_case(self._console)
+        if sys.platform == "darwin" and self.emulation_speed == 0 and self.tmp_home_directory:
+            # Slippi 3.6.4 restores normal speed in Dolphin.ini before loading the game profile.
+            game = Path(self._console._get_dolphin_home_path()) / "GameSettings/GALE01r2.ini"
+            set_unlimited_game_speed(game)
         with popen_with_pdeathsig(dolphin_batch=self.dolphin_batch):
             self._console.run(iso_path=self.iso_path)
         if self.on_dolphin_started is not None:
@@ -784,6 +831,20 @@ class Session:
                 raise RuntimeError(f"failed to connect controller on port {port}")
             self._menu_helpers[port] = melee.MenuHelper()
 
+        return self._navigate_to_live()
+
+    def resume_match(self, matchup: Matchup) -> dict:
+        """Navigate another matchup using the connected Dolphin and controllers."""
+        if self._console is None or self._matchup is None:
+            raise RuntimeError("a connected match is required before resuming")
+        previous = {(p.port, p.controller_type) for p in self._matchup.players}
+        if {(p.port, p.controller_type) for p in matchup.players} != previous:
+            raise ValueError("controller configuration cannot change within a session")
+        self._matchup = matchup
+        self._stage_select_steps = 0
+        for port, controller in self._controllers.items():
+            controller.release_all()
+            self._menu_helpers[port] = melee.MenuHelper()
         return self._navigate_to_live()
 
     def _instrument_controller_flush(self, port: int, controller: melee.Controller) -> None:
@@ -814,6 +875,11 @@ class Session:
             if gamestate.menu_state in LIVE_MENU_STATES:
                 self._validate_live_characters(gamestate)
                 return self._canonical(gamestate)
+            if self.wait_for_player_start and gamestate.menu_state in (
+                melee.Menu.CHARACTER_SELECT,
+                melee.Menu.STAGE_SELECT,
+            ):
+                deadline = time.monotonic() + self.start_timeout_seconds
             if gamestate.menu_state == melee.Menu.STAGE_SELECT and self._matchup is not None:
                 autostart_port = self._autostart_port()
                 cur = getattr(gamestate.players.get(autostart_port), "cursor", None)
@@ -934,6 +1000,15 @@ class Session:
             for p in self._matchup.players
             if p.cpu_level > 0
         )
+        # Melee leaves the previous selection in place between games. Wait for
+        # the other automated ports to move their coins before pressing Start.
+        partners_ready = gamestate.menu_state != melee.Menu.CHARACTER_SELECT or all(
+            (state := gamestate.players.get(p.port)) is not None
+            and state.coin_down
+            and state.character == (melee.Character.ZELDA if p.character == melee.Character.SHEIK else p.character)
+            for p in self._matchup.players
+            if not p.uses_adapter and p.port != autostart_port
+        )
         for player in self._matchup.players:
             if player.uses_adapter:
                 continue
@@ -944,10 +1019,13 @@ class Session:
                 stage_selected=self._matchup.stage,
                 cpu_level=player.cpu_level,
                 costume=player.costume,
-                autostart=player.port == autostart_port and cpu_ready,
+                autostart=player.port == autostart_port
+                and cpu_ready
+                and partners_ready
+                and not self.wait_for_player_start,
                 frozen_stadium=self.frozen_stadium,
             )
-        if in_sss:
+        if in_sss and not self.wait_for_player_start:
             helper = self._menu_helpers[autostart_port]
             controller = self._controllers[autostart_port]
             autostart_player = next(p for p in self._matchup.players if p.port == autostart_port)

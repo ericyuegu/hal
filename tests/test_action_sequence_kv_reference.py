@@ -28,7 +28,7 @@ def _model(attention_window: int) -> ActionSequenceTransformer:
     return ActionSequenceTransformer(config).eval()
 
 
-@pytest.mark.parametrize("update_frames", [1, 2, 4])
+@pytest.mark.parametrize("update_frames", [1, 2, 3, 4])
 @pytest.mark.parametrize("attention_window", [4, 8])
 @torch.inference_mode()
 def test_streaming_cache_matches_uncached_banded_trunk_after_wrap_and_reset(
@@ -74,7 +74,7 @@ def test_streaming_cache_matches_uncached_banded_trunk_after_wrap_and_reset(
 
 def test_unsupported_policy_update_is_rejected() -> None:
     model = _model(8)
-    with pytest.raises(ValueError, match="one, two, or four frames"):
+    with pytest.raises(ValueError, match="one to four frames"):
         KVCache(model, 8, torch.device("cpu"))
     cache = KVCache(model, 4, torch.device("cpu"))
     with pytest.raises(ValueError, match="prepared batch or update size"):

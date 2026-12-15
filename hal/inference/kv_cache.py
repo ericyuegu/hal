@@ -22,6 +22,10 @@ if TYPE_CHECKING:
 @torch.library.custom_op("hal::append_kv_rows", mutates_args=("cache",))
 def append_kv_rows(cache: Tensor, slots: Tensor, values: Tensor) -> None:
     """Append distinct absolute positions for each batch row without a Python GPU loop."""
+    _write_kv_rows(cache, slots, values)
+
+
+def _write_kv_rows(cache: Tensor, slots: Tensor, values: Tensor) -> None:
     if cache.shape[1] == 1:
         cache.index_copy_(3, slots[0], values)
         return
@@ -47,8 +51,8 @@ class KVCache:
         dtype: torch.dtype | None = None,
         history_dtype: torch.dtype | None = None,
     ) -> None:
-        if update_frames not in (1, 2, 4):
-            raise ValueError("KV cache updates must contain one, two, or four frames")
+        if update_frames not in (1, 2, 3, 4):
+            raise ValueError("KV cache updates must contain one to four frames")
         if batch_size < 1:
             raise ValueError("KV cache batch size must be positive")
         config = model.cfg
@@ -228,6 +232,7 @@ def _append_tokens(model: ActionSequenceTransformer, x: Tensor, cache: KVCache) 
         & (cache.positions[:, None, :] > positions[:, :, None] - lookback)
         & (cache.positions[:, None, :] >= 0)
     )
+    write_rows = _write_kv_rows if x.device.type == "mps" else append_kv_rows
     for module, kv in zip(model.trunk.blocks, cache.layers, strict=True):
         block = cast(Block, module)
         attn = block.attn
@@ -236,7 +241,7 @@ def _append_tokens(model: ActionSequenceTransformer, x: Tensor, cache: KVCache) 
         q = rotate_positions(q.view(shape), positions, attn.rotary).transpose(1, 2)
         k = rotate_positions(k.view(shape), positions, attn.rotary).transpose(1, 2)
         v = v.view(shape).transpose(1, 2)
-        append_kv_rows(kv, slots, torch.stack((k, v)))
+        write_rows(kv, slots, torch.stack((k, v)))
         attended = F.scaled_dot_product_attention(q, kv[0], kv[1], attn_mask=valid[:, None])
         attended = attended.transpose(1, 2).reshape(batch, count, attn.d_model)
         x = x + block.attn_scale * attn.c_proj(attended)
@@ -250,7 +255,7 @@ def _append_tokens(model: ActionSequenceTransformer, x: Tensor, cache: KVCache) 
     shape = (batch, count, history.n_heads, history.head_dim)
     key = rotate_positions(key.view(shape), positions, history.rotary).transpose(1, 2).to(cache.history.dtype)
     value = value.view(shape).transpose(1, 2).to(cache.history.dtype)
-    append_kv_rows(cache.history, slots, torch.stack((key, value)))
+    write_rows(cache.history, slots, torch.stack((key, value)))
     cache.hidden.copy_(hidden[:, -1:])
     cache.next_position.add_(count)
     return hidden

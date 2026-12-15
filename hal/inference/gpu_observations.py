@@ -19,8 +19,8 @@ class GpuObservationUpdates:
     def __init__(
         self, history: ObservationHistory, codec: DiscreteControllerCodec, device: torch.device, update_frames: int = 2
     ) -> None:
-        if update_frames not in (1, 2, 4):
-            raise ValueError("KV cache token staging supports one, two, or four frames")
+        if update_frames not in (1, 2, 3, 4):
+            raise ValueError("KV cache token staging supports one to four frames")
         self.history = history
         self.codec = codec
         self.device = device
@@ -107,8 +107,8 @@ class GpuObservationBatch:
             raise ValueError("observation batch bucket must be a positive power of two")
         if frames is None:
             frames = example.update_frames
-        if frames not in (1, 2, 4) or frames > example.update_frames:
-            raise ValueError("prepared observation update must contain one, two, or four available frames")
+        if frames not in (1, 2, 3, 4) or frames > example.update_frames:
+            raise ValueError("prepared observation update must contain one to four available frames")
         self.bucket = bucket
         self.update_frames = frames
         self.layout = example.history.layout

@@ -1,0 +1,4 @@
+pyinstaller==6.16.0
+pyinstaller-hooks-contrib==2026.9
+mlx==0.32.5
+mlx-metal==0.32.5

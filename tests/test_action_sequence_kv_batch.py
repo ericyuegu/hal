@@ -146,8 +146,8 @@ def test_dummy_rows_never_change_persistent_state() -> None:
 
 def test_cache_rejects_unsupported_update_shape() -> None:
     model = _model()
-    with pytest.raises(ValueError, match="one, two, or four frames"):
-        KVCache(model, 3, torch.device("cpu"))
+    with pytest.raises(ValueError, match="one to four frames"):
+        KVCache(model, 5, torch.device("cpu"))
     cache = KVCache(model, 4, torch.device("cpu"))
     with pytest.raises(ValueError, match="prepared batch or update size"):
         forward_tokens_with_kv_cache(model, torch.randn(1, 5, model.cfg.d_model), cache)

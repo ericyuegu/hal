@@ -240,8 +240,10 @@ class SelfPlayPolicy:
     """Use the same per-frame path on both simulators, including mixed cadence."""
 
     def __init__(self, players: Mapping[int, SelfPlayPlayer]) -> None:
-        if set(players) != {1, 2}:
-            raise ValueError("O65 evaluation requires players on ports 1 and 2")
+        if not players or any(type(port) is not int or port not in (1, 2) for port in players):
+            raise ValueError("O65 evaluation requires a nonempty subset of ports 1 and 2")
+        if any(player.builder.port != port for port, player in players.items()):
+            raise ValueError("O65 player port differs from its policy port")
         self.players = dict(players)
 
     @property

@@ -282,3 +282,11 @@ fabric.properties
 
 # Local Orca tool drops
 /.orca/
+
+# Stage verified desktop checkpoint inputs outside Git.
+/hal/play/checkpoint/
+
+/hal/play/reference/
+/hal/play/models.json
+
+/hal/play/o59/
