@@ -84,6 +84,14 @@ Resume with the same world size and layout. Pass the top-level
 This index binds each rank manifest by SHA-256. Retain all rank directories
 and shards together. Each rank has its own simulator, action queues and RNG.
 
+## Final U8192 checkpoint
+
+The [training handoff](2026-12-16/handoff.md) identifies the final actor
+without a ledge penalty and the two-rank checkpoint needed to resume.
+Against Phillip GM-v1, executing one action per plan gained 8.42 percentage
+points on the five most frequent matchups. The separate ranked sample was
+inconclusive. See the [matched games and analysis](2026-12-16/README.md).
+
 ## Ledge penalty
 
 The default penalty is zero. Set `--training.ledge-penalty 0.6` to transfer
