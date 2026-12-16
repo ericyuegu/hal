@@ -141,6 +141,12 @@ final class MatchController: ObservableObject {
     @Published var stopping = false
     @Published var waiting = false
     @Published var autoRematch = true
+    @Published var bestOf = 0
+    @Published private(set) var tournament: Tournament?
+    @Published private(set) var setNote = ""
+    private var scoredGame = 0
+    private var dolphinExit: DispatchSourceProcess?
+    private var setFile: URL { directory.appendingPathComponent("tournament.json") }
     private var sentCharacter = ""
     private var completedGame = 0
     private var requestedGame = 0
@@ -172,6 +178,60 @@ final class MatchController: ObservableObject {
             throw CheckFailure(message: "Slippi Local is missing. Copy HAL from the disk image again.")
         }
         settings.slippi = practiceEmulator(saved: settings.slippi, helper: helper)
+        if FileManager.default.fileExists(atPath: setFile.path) {
+            do {
+                let saved = try JSONDecoder().decode(Tournament.self, from: Data(contentsOf: setFile))
+                try saved.validate(catalog)
+                bestOf = saved.bestOf
+                settings.mode = "play"
+                settings.character = saved.character
+                tournament = saved
+            } catch {
+                show(CheckFailure(message: "Could not restore the saved set."))
+            }
+        }
+    }
+
+    private func saveSet(_ value: Tournament) throws {
+        try value.validate(catalog)
+        try JSONEncoder().encode(value).write(to: setFile, options: .atomic)
+        tournament = value
+    }
+
+    func endSet() {
+        do {
+            if FileManager.default.fileExists(atPath: setFile.path) {
+                try FileManager.default.removeItem(at: setFile)
+            }
+            tournament = nil
+            setNote = ""
+            failed = false
+            stop()
+        } catch { show(error) }
+    }
+
+    func anotherSet() {
+        guard let current = tournament, current.finished, waiting || !running else { return }
+        do {
+            try saveSet(Tournament(bestOf: current.bestOf, character: current.character))
+            setNote = ""
+            start()
+        } catch { show(error) }
+    }
+
+    private func readResult(_ output: URL, game: Int) throws {
+        guard var current = tournament, game > scoredGame else { return }
+        let folder = game == 1 ? output : output.appendingPathComponent(String(format: "games/%04d", game))
+        let data = try Data(contentsOf: folder.appendingPathComponent("result.json"))
+        let report = try JSONDecoder().decode(GameReport.self, from: data)
+        try current.record(report, game: game, catalog: catalog)
+        try saveSet(current)
+        scoredGame = game
+        switch report.status {
+        case .completed: setNote = ""
+        case .quit: setNote = "No contest. Replay this game."
+        case .unverified: setNote = "Result unavailable. Replay this game."
+        }
     }
     var identitiesValid: Bool {
         guard let ids = identityIDs[settings.model] else { return false }
@@ -248,6 +308,7 @@ final class MatchController: ObservableObject {
     }
     func show(_ error: Error) { failed = true; status = error.localizedDescription }
     func start() {
+        guard tournament?.finished != true, !stopping else { return }
         if process != nil {
             guard waiting, let output else { return }
             do {
@@ -275,6 +336,9 @@ final class MatchController: ObservableObject {
         guard ready else { return }
         do {
             try persist()
+            if settings.mode == "play" && bestOf != 0 && tournament == nil {
+                try saveSet(Tournament(bestOf: bestOf, character: settings.character))
+            }
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
             let output = directory.appendingPathComponent("matches/\(stamp)-\(UUID().uuidString.prefix(6))")
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -286,7 +350,7 @@ final class MatchController: ObservableObject {
             let handle = try FileHandle(forWritingTo: logURL)
             let worker = Process()
             worker.executableURL = runtime
-            worker.arguments = ["--worker", directory.appendingPathComponent("settings.json").path,
+            worker.arguments = [tournament == nil ? "--worker" : "--set-worker", directory.appendingPathComponent("settings.json").path,
                                 resources.appendingPathComponent(selectedPolicy.manifest).path, output.path]
             worker.standardOutput = handle; worker.standardError = handle
             worker.terminationHandler = { [weak self] completed in
@@ -299,6 +363,8 @@ final class MatchController: ObservableObject {
             }
             do { try worker.run() } catch { try? handle.close(); throw error }
             self.output = output; self.log = handle; process = worker
+            scoredGame = 0
+            setNote = ""
             running = true; stopping = false; waiting = false; completedGame = 0; requestedGame = 0; failed = false; stoppedAt = nil
             status = "Preparing \(selectedPolicy.title)..."
             let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
@@ -345,6 +411,16 @@ final class MatchController: ObservableObject {
         if worker.isRunning {
             if let stoppedAt, Date().timeIntervalSince(stoppedAt) >= 3 { forceStop(); return }
             if !stopping, let output {
+                if tournament != nil, dolphinExit == nil, let pid = dolphinPID() {
+                    let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+                    source.setEventHandler { [weak self] in
+                        guard let self, self.output == output else { return }
+                        self.stop()
+                    }
+                    dolphinExit = source
+                    source.resume()
+                    if kill(pid, 0) != 0 && errno == ESRCH { stop(); return }
+                }
                 struct State: Decodable { let version: Int; let state: String; let game: Int }
                 if let data = try? Data(contentsOf: output.appendingPathComponent("session-state.json")),
                    let state = try? JSONDecoder().decode(State.self, from: data), state.version == 1 {
@@ -354,7 +430,12 @@ final class MatchController: ObservableObject {
                         waiting = nextWaiting
                         if waiting {
                             updateStatus(resultText() ?? "Game finished")
-                            if autoRematch && settings.mode == "play" && ready { start(); return }
+                            if tournament != nil {
+                                do { try readResult(output, game: state.game) }
+                                catch { stop(); show(error); return }
+                                if tournament?.finished == true { return }
+                            }
+                            if (tournament != nil || autoRematch) && settings.mode == "play" && ready { start(); return }
                         }
                     }
                     if waiting { return }
@@ -366,13 +447,23 @@ final class MatchController: ObservableObject {
             }
             return
         }
+        dolphinExit?.cancel(); dolphinExit = nil
         let code = worker.terminationStatus
         exerciseNote("Worker exited with code \(code)")
+        if let output, tournament != nil, scoredGame < requestedGame + 1 {
+            do { try readResult(output, game: requestedGame + 1) }
+            catch CocoaError.fileReadNoSuchFile { setNote = "" }
+            catch { setNote = "Could not save the last result. Replay this game." }
+        }
         let result = resultText()
         forceStop(); process = nil; output = nil; running = false; stopping = false; waiting = false
         try? log?.close(); log = nil; timer?.invalidate(); timer = nil
         failed = code != 0 && stoppedAt == nil
         status = failed ? "The match stopped. Open logs for details." : (result ?? "Ready for another match")
+        if let current = tournament {
+            failed = !current.finished
+            if failed { status = "Set paused. Resume from the saved score." }
+        }
         stoppedAt = nil
         let again = restarting; restarting = false
         if let onStopped { self.onStopped = nil; onStopped() }

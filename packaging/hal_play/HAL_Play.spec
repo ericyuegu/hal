@@ -39,5 +39,5 @@ shader_link = [("mlx/lib/mlx.metallib", "../../mlx.metallib", "SYMLINK")]
 collection = COLLECT(exe, a.binaries, a.datas, shader_link, strip=False, upx=False, name="HAL Runtime")
 app = BUNDLE(
     collection, name="HAL.app", bundle_identifier="com.ericyuegu.hal-play-120",
-    info_plist={"CFBundleShortVersionString": "1.5.4", "CFBundleVersion": "154", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
+    info_plist={"CFBundleShortVersionString": "1.6.0", "CFBundleVersion": "160", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
 )

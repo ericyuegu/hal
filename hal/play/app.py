@@ -42,7 +42,7 @@ def watch_parent(parent_pid: int, canceled: threading.Event, finished: threading
             return
 
 
-def run_worker(settings_path: Path, manifest: Path, output: Path) -> None:
+def run_worker(settings_path: Path, manifest: Path, output: Path, *, tournament: bool = False) -> None:
     parent_pid = os.getppid()
     if os.getpgrp() != os.getpid():
         os.setsid()
@@ -73,6 +73,7 @@ def run_worker(settings_path: Path, manifest: Path, output: Path) -> None:
             canceled.is_set,
             dolphin_started,
             seed=secrets.randbits(32),
+            tournament=tournament,
         )
     except SessionCanceled:
         if not canceled.is_set():
@@ -90,8 +91,8 @@ def main() -> None:
         if mx.add(mx.array([1, 2]), 1, stream=mx.gpu).tolist() != [2, 3]:
             raise RuntimeError("MLX Metal computation failed")
         return
-    if len(sys.argv) == 5 and sys.argv[1] == "--worker":
-        run_worker(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
+    if len(sys.argv) == 5 and sys.argv[1] in ("--worker", "--set-worker"):
+        run_worker(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]), tournament=sys.argv[1] == "--set-worker")
         return
     if len(sys.argv) in (3, 4) and sys.argv[1] == "--verify-bundle":
         from hal.play.build_info import source_revision

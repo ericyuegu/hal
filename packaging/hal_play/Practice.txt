@@ -18,6 +18,15 @@ macOS 14 or later, Rosetta, a GameCube adapter and your own NTSC Melee 1.02 disc
    take effect when you return to character select.
    End session closes Dolphin.
 
+Tournament
+Choose Best of 3 or Best of 5, pick your opponent and click Start set.
+Choose the opening stage in Dolphin. After a loss, pick the next stage.
+After a win, check HAL for its stage pick and select it in Dolphin.
+Each filled heart represents a remaining stock. An empty heart means zero.
+Quit-outs leave the score unchanged. After a crash, reopen HAL and click
+Resume set. End set clears the score. After the final game, click Another
+Bo3 or Another Bo5 to play a fresh set against the same opponent.
+
 Open the sliders button and choose Model > O65 193M · U3584 to play the
 new self-play policy. Use Off (masked) for the tested bot identity.
 Choose a replan interval of 2 or 4 frames. The experimental settings 1 and 3

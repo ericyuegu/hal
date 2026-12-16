@@ -123,6 +123,49 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try wait { outputs().count == 2 && FileManager.default.fileExists(atPath: outputs()[1].appendingPathComponent("dolphin.pid").path) }
     controller.stop()
     try wait { !controller.running }
+    var longSet = Tournament(bestOf: 5, character: "FOX")
+    for (index, winner) in [2, 1, 1, 2, 2].enumerated() {
+        let score = SetGame(stage: "BATTLEFIELD", winner: winner, human: 1, bot: 1)
+        let report = GameReport(version: 1, game: index + 1, status: .completed, result: score)
+        try longSet.record(report, game: index + 1, catalog: catalog)
+        try require(longSet.finished == (index == 4), "Bo5 ended at the wrong score")
+    }
+    try require(longSet.losses == 3 && longSet.wins == 2, "incorrect Bo5 score")
+    controller.bestOf = 3
+    controller.start()
+    try wait { outputs().count == 3 && FileManager.default.fileExists(atPath: outputs()[2].appendingPathComponent("worker.pid").path) }
+    let setFolder = outputs()[2]
+    func finishGame(_ game: Int, winner: Int?) throws {
+        let folder = game == 1 ? setFolder : setFolder.appendingPathComponent(String(format: "games/%04d", game))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var report: [String: Any] = ["version": 1, "game": game, "status": winner == nil ? "quit" : "completed"]
+        if let winner { report["result"] = ["stage": "BATTLEFIELD", "winner": winner, "human": 2, "bot": 0] as [String: Any] }
+        try JSONSerialization.data(withJSONObject: report).write(to: folder.appendingPathComponent("result.json"), options: .atomic)
+        let state: [String: Any] = ["version": 1, "game": game, "state": "waiting"]
+        try JSONSerialization.data(withJSONObject: state).write(to: setFolder.appendingPathComponent("session-state.json"), options: .atomic)
+        controller.poll()
+        controller.poll()
+    }
+    try finishGame(1, winner: 1)
+    let pick = controller.tournament?.counterpick
+    try require(pick != nil && pick != "BATTLEFIELD" && controller.tournament?.wins == 1, "missing counterpick")
+    try finishGame(2, winner: nil)
+    try require(controller.tournament?.games.count == 1 && controller.tournament?.counterpick == pick, "quit changed score")
+    let restored = try MatchController(resources: resources, runtime: launcher, directory: controller.directory)
+    try require(restored.tournament?.wins == 1 && restored.tournament?.counterpick == pick, "lost saved set")
+    try finishGame(3, winner: 2)
+    try require(controller.tournament?.counterpick == nil && controller.tournament?.losses == 1, "player counterpick missing")
+    try finishGame(4, winner: 1)
+    try require(controller.waiting && controller.tournament?.finished == true, "missed results screen")
+    controller.anotherSet()
+    controller.poll()
+    try require(!controller.waiting && controller.tournament?.games.isEmpty == true && outputs().count == 3, "set reset failed")
+    try finishGame(5, winner: 1)
+    controller.forceStop()
+    try wait { !controller.running }
+    try require(controller.failed && controller.tournament?.wins == 1, "interruption lost score")
+    controller.endSet()
+    try require(controller.tournament == nil && !FileManager.default.fileExists(atPath: controller.directory.appendingPathComponent("tournament.json").path), "set did not clear")
     var pids: [Int32] = []
     for output in outputs() {
         for file in ["dolphin.pid", "worker.pid"] {
@@ -147,7 +190,7 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     RunLoop.current.run(until: Date().addingTimeInterval(0.1))
     try require(unrelated.isRunning, "idle cleanup used a stale process ID")
     try savedPID.write(to: staleFile, atomically: true, encoding: .utf8)
-    let result: [String: Any] = ["typed_percentile": true, "identity_search": true, "player_identities": true, "o59_timing": true, "settings_migration": true, "settings_persistence": true, "separate_characters": true, "next_game_same_worker": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
+    let result: [String: Any] = ["tournament": true, "typed_percentile": true, "identity_search": true, "player_identities": true, "o59_timing": true, "settings_migration": true, "settings_persistence": true, "separate_characters": true, "next_game_same_worker": true, "live_update": true, "rematch": true, "forced_cleanup": true, "idle_cleanup": true, "pids": pids]
     try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]).write(to: report)
 }
 

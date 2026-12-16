@@ -12,6 +12,7 @@ from hal.play.runner import PreparedSession
 from hal.play.runner import create_session
 from hal.play.runner import run_match
 from hal.play.settings import Settings
+from hal.play.tournament import record_game
 from hal.sim.session import Session
 
 
@@ -83,7 +84,9 @@ def run_games(
     on_dolphin_started: Callable[[int], None],
     *,
     seed: int,
+    tournament: bool = False,
 ) -> None:
+    replays = output / "replays"
     with ExitStack() as cleanup:
         session = cleanup.enter_context(create_session(settings, output, canceled, on_dolphin_started))
         prepared = None
@@ -94,6 +97,7 @@ def run_games(
         while not canceled():
             write_game_state(output, "playing", game)
             directory = output if game == 1 else output / "games" / f"{game:04d}"
+            previous = set(replays.rglob("*.slp")) if tournament else set()
             run_match(
                 settings,
                 manifest,
@@ -108,6 +112,10 @@ def run_games(
             )
             if canceled():
                 return
+            if tournament:
+                record_game(replays, previous, directory, game, canceled)
+                if canceled():
+                    return
             write_game_state(output, "waiting", game)
             selection = wait_for_next_game(session, settings, output / "next-game.json", game, canceled)
             if selection is None:

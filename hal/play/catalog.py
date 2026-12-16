@@ -44,6 +44,9 @@ _NAMES = {
     "GAMEANDWATCH": "Mr. Game & Watch",
     "JIGGLYPUFF": "Jigglypuff",
     "MEWTWO": "Mewtwo",
+    "DREAMLAND": "Dream Land",
+    "FOUNTAIN_OF_DREAMS": "Fountain of Dreams",
+    "POKEMON_STADIUM": "Pokémon Stadium",
     "YOSHIS_STORY": "Yoshi's Story",
 }
 
