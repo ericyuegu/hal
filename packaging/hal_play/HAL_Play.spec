@@ -34,8 +34,10 @@ exe = EXE(
     debug=False, strip=False, upx=False, console=False,
     target_arch="arm64",
 )
-collection = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="HAL Runtime")
+# MLX 0.32.5 looks beside the loaded dylib. PyInstaller 6.16 can load either copy.
+shader_link = [("mlx/lib/mlx.metallib", "../../mlx.metallib", "SYMLINK")]
+collection = COLLECT(exe, a.binaries, a.datas, shader_link, strip=False, upx=False, name="HAL Runtime")
 app = BUNDLE(
     collection, name="HAL.app", bundle_identifier="com.ericyuegu.hal-play-120",
-    info_plist={"CFBundleShortVersionString": "1.5.3", "CFBundleVersion": "153", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
+    info_plist={"CFBundleShortVersionString": "1.5.4", "CFBundleVersion": "154", "LSMinimumSystemVersion": "14.0", "NSHighResolutionCapable": True},
 )

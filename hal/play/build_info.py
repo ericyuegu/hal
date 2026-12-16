@@ -24,3 +24,15 @@ def source_revision() -> str:
     if not isinstance(revision, str) or re.fullmatch("[0-9a-f]{40}", revision) is None:
         raise ValueError("invalid HAL Play source revision")
     return revision
+
+
+def verify_mlx_layout(app: Path) -> None:
+    contents = app / "Contents"
+    frameworks = contents / "Frameworks"
+    shader = (contents / "Resources/mlx.metallib").resolve(strict=True)
+    for directory in (frameworks, frameworks / "mlx/lib"):
+        library = (directory / "libmlx.dylib").resolve(strict=True)
+        for location in {directory, library.parent}:
+            adjacent = location / "mlx.metallib"
+            if not adjacent.is_file() or not adjacent.samefile(shader):
+                raise ValueError(f"Missing or mismatched MLX shader library at {adjacent}")

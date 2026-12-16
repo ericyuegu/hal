@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from hal.play.build_info import verify_mlx_layout
 from hal.play.catalog import write_catalog
 from hal.play.slippi import LEGACY_LOCAL_SHA256
 from hal.play.slippi import LOCAL_SHA256
@@ -62,6 +63,7 @@ def main() -> None:
         check=True,
     )
     app = root / "dist/HAL.app"
+    verify_mlx_layout(app)
     subprocess.run(["ditto", slippi, app / "Contents/Helpers" / slippi.name], check=True)
     for item in ("Notices.txt", "Slippi Local source.tar.gz"):
         shutil.copyfile(assets / item, app / "Contents/Resources" / item)

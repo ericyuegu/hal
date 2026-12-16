@@ -435,3 +435,25 @@ def test_u3584_rejects_invalid_interval(tmp_path: Path, interval: object) -> Non
     path.write_text(json.dumps(json.loads(path.read_text()) | {"u3584_replan": interval}))
     with pytest.raises(ValueError, match="replan interval"):
         load_settings(path)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_mlx_shader_beside_resolved_library(tmp_path: Path, linked: bool) -> None:
+    from hal.play.build_info import verify_mlx_layout
+
+    contents = tmp_path / "Contents"
+    root = contents / "Frameworks"
+    nested = root / "mlx/lib"
+    nested.mkdir(parents=True)
+    (contents / "Resources").mkdir()
+    (contents / "Resources/mlx.metallib").touch()
+    (root / "mlx.metallib").symlink_to("../Resources/mlx.metallib")
+    (nested / "libmlx.dylib").touch()
+    if linked:
+        (root / "libmlx.dylib").symlink_to("mlx/lib/libmlx.dylib")
+    else:
+        (root / "libmlx.dylib").touch()
+    with pytest.raises(ValueError, match="mlx/lib/mlx.metallib"):
+        verify_mlx_layout(tmp_path)
+    (nested / "mlx.metallib").symlink_to("../../mlx.metallib")
+    verify_mlx_layout(tmp_path)

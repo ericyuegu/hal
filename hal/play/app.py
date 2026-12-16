@@ -84,6 +84,12 @@ def run_worker(settings_path: Path, manifest: Path, output: Path) -> None:
 
 def main() -> None:
     multiprocessing.freeze_support()
+    if sys.argv[1:] == ["--verify-metal"]:
+        import mlx.core as mx
+
+        if mx.add(mx.array([1, 2]), 1, stream=mx.gpu).tolist() != [2, 3]:
+            raise RuntimeError("MLX Metal computation failed")
+        return
     if len(sys.argv) == 5 and sys.argv[1] == "--worker":
         run_worker(Path(sys.argv[2]), Path(sys.argv[3]), Path(sys.argv[4]))
         return
