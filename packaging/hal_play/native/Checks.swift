@@ -93,6 +93,12 @@ func nativeSelfCheck(resources: URL, report: URL) throws {
     try require(live["revision"] as? Int == 1 && live["percentile"] as? Double == 0.6, "native live update failed")
     let first = outputs()[0]
     let workerPID = try String(contentsOf: first.appendingPathComponent("worker.pid"))
+    controller.settings.character = "MARTH"
+    controller.settingsChanged()
+    let choice = first.appendingPathComponent("character.json")
+    try wait { FileManager.default.fileExists(atPath: choice.path) }
+    let selection = try JSONSerialization.jsonObject(with: Data(contentsOf: choice)) as! [String: Any]
+    try require(selection["version"] as? Int == 1 && selection["character"] as? String == "MARTH", "practice character update failed")
     try "{\"fps\":123.4,\"frames\":900}".write(to: first.appendingPathComponent("metrics.json"), atomically: true, encoding: .utf8)
     try "{\"version\":1,\"state\":\"waiting\",\"game\":1}".write(to: first.appendingPathComponent("session-state.json"), atomically: true, encoding: .utf8)
     controller.poll()

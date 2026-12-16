@@ -33,6 +33,7 @@ from hal.play.inference import LocalPolicy
 from hal.play.o59_checkpoint import O59Checkpoint
 from hal.play.o59_checkpoint import load_o59
 from hal.play.o59_inference import O59Policy
+from hal.play.settings import CHARACTERS
 from hal.play.settings import Settings
 from hal.play.slippi import local_dolphin_version
 from hal.play.slippi import resolve_slippi
@@ -75,6 +76,22 @@ def match_setup(settings: Settings) -> tuple[Matchup, tuple[int, ...]]:
     ) if settings.mode != "watch" else (1, 2)
 
 
+def practice_character(path: Path) -> melee.Character | None:
+    try:
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    if (
+        not isinstance(raw, dict)
+        or set(raw) != {"version", "character"}
+        or type(raw["version"]) is not int
+        or raw["version"] != 1
+        or raw["character"] not in CHARACTERS
+    ):
+        raise ValueError("invalid practice character selection")
+    return melee.Character[raw["character"]]
+
+
 def create_session(
     settings: Settings,
     output: Path,
@@ -99,6 +116,9 @@ def create_session(
         step_timeout_seconds=600,
         start_timeout_seconds=600,
         wait_for_player_start=settings.mode == "play",
+        practice_character=(lambda: practice_character(output / "character.json"))
+        if settings.mode == "play"
+        else None,
         emulation_speed=0.0 if settings.uncapped else 1.0,
         disable_audio=settings.uncapped,
         dolphin_version=version,
@@ -239,6 +259,7 @@ def run_match(
         frame = session.resume_match(matchup) if resume else session.start_match(matchup)
         if settings.mode == "play":
             recorded_settings["stage"] = melee.Stage(frame["stage"]).name
+            recorded_settings["character"] = melee.Character(frame["ports"][2]["leader"]["post"]["character"]).name
             run_path.write_text(json.dumps(run, indent=2) + "\n")
         characters = {port: int(frame["ports"][port]["leader"]["post"]["character"]) for port in (1, 2)}
         losses = {1: settings.player1_sd_stocks, 2: settings.player2_sd_stocks}

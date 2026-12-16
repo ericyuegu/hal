@@ -233,6 +233,7 @@ def test_stopping_during_a_frame_records_completed_frames(
         assert recorded["settings"]["percentile"] == values.percentile
         assert recorded["settings"]["lambda_value"] == values.lambda_value
         assert recorded["settings"]["stage"] == "DREAMLAND"
+        assert recorded["settings"]["character"] == melee.Character(1).name
         assert recorded["replan"] == (3 if model == "u3584" else 4)
         assert recorded["conditioned_replan"] == 4
     assert json.loads((tmp_path / "metrics.json").read_text())["frames"] == 1
@@ -281,3 +282,37 @@ def test_practice_leaves_start_and_stage_to_player(tmp_path: Path, monkeypatch: 
             session._drive_menus(state)
         controller.press_button.assert_not_called()
         controller.tilt_analog.assert_not_called()
+
+
+def test_change_locked_practice_character(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(play_runner, "resolve_slippi", lambda path: path)
+    monkeypatch.setattr(play_runner, "local_dolphin_version", lambda _: None)
+    settings = Settings(iso=str(tmp_path), character="FOX")
+    session = play_runner.create_session(settings, tmp_path, lambda: False, lambda _: None)
+    session._matchup, _ = match_setup(settings)
+    human = session._matchup.players[0]
+    helper = Mock()
+    session._menu_helpers = {2: helper}
+    session._controllers = {2: Mock(port=2)}
+    state = melee.GameState()
+    state.players = {2: melee.PlayerState()}
+    state.players[2].character = melee.Character.FOX
+    state.players[2].coin_down = True
+    choice = tmp_path / "character.json"
+    for menu, requested, expected in (
+        (melee.Menu.CHARACTER_SELECT, "MARTH", melee.Character.MARTH),
+        (melee.Menu.STAGE_SELECT, "FOX", melee.Character.MARTH),
+        (melee.Menu.CHARACTER_SELECT, "FOX", melee.Character.FOX),
+    ):
+        state.menu_state = menu
+        choice.write_text(json.dumps({"version": 1, "character": requested}))
+        session._drive_menus(state)
+        selection = helper.menu_helper_simple.call_args.kwargs
+        assert selection["character_selected"] == expected
+        assert selection["autostart"] is False
+        assert session._matchup.players[0] == human
+        state.players[2].character = expected
+        session._validate_live_characters(state)
+    choice.write_text('{"version":1,"character":"INVALID"}')
+    with pytest.raises(ValueError, match="invalid practice character"):
+        session._drive_menus(state)

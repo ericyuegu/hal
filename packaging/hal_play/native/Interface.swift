@@ -233,7 +233,7 @@ struct PlayWindow: View {
                 }.buttonStyle(.plain).accessibilityLabel("Settings").help("Settings")
                     .popover(isPresented: $options, arrowEdge: .bottom) { preferences }
             }
-            Card(title: controller.running && !controller.waiting ? "Next game" : practice ? "Practice" : watching ? "Watch bots" : "CPU match") {
+            Card(title: controller.running && !controller.waiting && !practice ? "Next game" : practice ? "Practice" : watching ? "Watch bots" : "CPU match") {
                 HStack(spacing: 12) {
                     SelectRow(label: watching ? "Player 2" : "Bot character", value: $controller.settings.character, choices: controller.catalog.characters)
                     if !practice {

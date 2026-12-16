@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from typing import Literal
@@ -569,6 +570,7 @@ class Session:
         step_timeout_seconds: float = 5.0,
         start_timeout_seconds: float = 120.0,
         wait_for_player_start: bool = False,
+        practice_character: Callable[[], melee.Character | None] | None = None,
         setup_gecko_codes: bool = True,
         frozen_stadium: bool = True,
         tmp_home_directory: bool = True,
@@ -601,6 +603,7 @@ class Session:
         # CPU forever. This caps the whole navigation and raises instead.
         self.start_timeout_seconds = start_timeout_seconds
         self.wait_for_player_start = wait_for_player_start
+        self._practice_character = practice_character
         # Block console.step until the controller pipe has been read.
         # Required for closed-loop control where the input punched for frame N
         # must land before frame N+1 is advanced; without it, model inputs can
@@ -984,6 +987,13 @@ class Session:
         # so the gate would deadlock there — the configuration is locked in
         # by then, allow autostart unconditionally.
         in_css = gamestate.menu_state in (melee.Menu.CHARACTER_SELECT, melee.Menu.SLIPPI_ONLINE_CSS)
+        if in_css and self.wait_for_player_start and self._practice_character is not None:
+            target = self._practice_character()
+            if target is not None:
+                bot = next(p for p in self._matchup.players if p.port == autostart_port)
+                if target != bot.character:
+                    players = tuple(replace(p, character=target) if p is bot else p for p in self._matchup.players)
+                    self._matchup = replace(self._matchup, players=players)
         in_sss = gamestate.menu_state == melee.Menu.STAGE_SELECT
         self._stage_select_steps = self._stage_select_steps + 1 if in_sss else 0
         cpu_ready = not in_css or all(

@@ -141,6 +141,7 @@ final class MatchController: ObservableObject {
     @Published var stopping = false
     @Published var waiting = false
     @Published var autoRematch = true
+    private var sentCharacter = ""
     private var completedGame = 0
     private var requestedGame = 0
     @Published var failed = false
@@ -195,16 +196,25 @@ final class MatchController: ObservableObject {
             do { try await Task.sleep(nanoseconds: 50_000_000) } catch { return }
             guard let self else { return }
             self.conditionTask = nil
-            do { try self.publishPendingConditioning() } catch { self.show(error) }
+            do { try self.publishPendingControls() } catch { self.show(error) }
         }
     }
     func persist() throws {
         saveTask?.cancel(); saveTask = nil
         conditionTask?.cancel(); conditionTask = nil
         try settings.save(directory.appendingPathComponent("settings.json"))
-        try publishPendingConditioning()
+        try publishPendingControls()
     }
-    private func publishPendingConditioning() throws {
+    private func publishPendingControls() throws {
+        if process != nil, let output, settings.mode == "play", settings.character != sentCharacter {
+            struct Selection: Encodable {
+                let version = 1
+                let character: String
+            }
+            let data = try JSONEncoder().encode(Selection(character: settings.character))
+            try data.write(to: output.appendingPathComponent("character.json"), options: .atomic)
+            sentCharacter = settings.character
+        }
         if process != nil, let output, sentCondition != [settings.lambda_value, settings.percentile] {
             conditionRevision += 1
             try publishConditioning(output, revision: conditionRevision)
@@ -268,6 +278,7 @@ final class MatchController: ObservableObject {
             let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
             let output = directory.appendingPathComponent("matches/\(stamp)-\(UUID().uuidString.prefix(6))")
             try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+            sentCharacter = settings.character
             conditionRevision = 0
             try publishConditioning(output, revision: 0)
             let logURL = output.appendingPathComponent("match.log")

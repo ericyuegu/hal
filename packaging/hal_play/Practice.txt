@@ -13,8 +13,9 @@ macOS 14 or later, Rosetta, a GameCube adapter and your own NTSC Melee 1.02 disc
    Click Start practice. In Dolphin, choose your character, wait for the bot to
    select its fighter, then press Start on your controller. Choose your stage in Dolphin.
 5. After each game, HAL returns to character select. Press Start when ready.
-   To change the bot, set up the next game in HAL during play or turn
-   off Return to character select and click Character select between games.
+   To switch fighters at character select, change Bot character in HAL. Wait for
+   the bot to move its token before pressing Start. Changes during a match
+   take effect when you return to character select.
    End session closes Dolphin.
 
 Open the sliders button and choose Model > O65 193M · U3584 to play the
